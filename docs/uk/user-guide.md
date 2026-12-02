@@ -1,6 +1,6 @@
 # lu4: посібник користувача
 
-Версія 0.1.2 beta · [English version](../en/user-guide.md)
+Версія 0.1.3 beta · [English version](../en/user-guide.md)
 
 ## Зміст
 

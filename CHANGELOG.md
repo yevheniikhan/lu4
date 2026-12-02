@@ -5,6 +5,16 @@ All notable changes to lu4 are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.1.3-beta] - 2026-12-02
+
+### Fixed
+- An empty extra window titled "egui window" could appear while subtitles were on and the mouse moved. Cause: repaint
+  requests for the subtitle and panel windows sent from the background thread could arrive between frames, and egui
+  then created a new default window. Only the main window is now repainted from outside; the subtitle and panel
+  windows refresh themselves (every 80 ms and 250 ms while translating).
+- The dialogue name in the transcript header no longer runs under the header buttons; it is shortened with "…" and
+  shown in full on hover.
+
 ## [0.1.2-beta] - 2026-12-02
 
 ### Added

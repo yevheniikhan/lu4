@@ -160,7 +160,10 @@ fn overlay_frame(ctx: &egui::Context, shared: &Arc<Shared>, fonts: &[String]) {
         ([live.ov_lines[0].iter().cloned().collect::<Vec<_>>(), live.ov_lines[1].iter().cloned().collect::<Vec<_>>()],
          live.ov_partial.clone())
     };
-    if s.overlay_clear_after_s > 0.0 {
+    // Вікно субтитрів оновлює себе саме (чужі запити на перемальовування можуть створити зайве вікно egui).
+    if shared.live.lock().map(|l| l.running || l.starting).unwrap_or(false) {
+        ctx.request_repaint_after(Duration::from_millis(80));
+    } else {
         ctx.request_repaint_after(Duration::from_millis(500));
     }
     let (blocks, height) = layout(ctx, &s, fonts, &lines, &partial);
@@ -443,6 +446,6 @@ fn panel_frame(ctx: &egui::Context, shared: &Arc<Shared>) {
         }
     }
     if running {
-        ctx.request_repaint_after(Duration::from_millis(500));
+        ctx.request_repaint_after(Duration::from_millis(250));
     }
 }

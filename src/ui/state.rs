@@ -108,14 +108,12 @@ impl Shared {
         })
     }
 
-    /// Перемальовування всіх вікон. Запити об'єднуються (не частіше ~30 разів на секунду), щоб потік
-    /// подій від перекладу не перевантажував інтерфейс.
+    /// Перемальовування головного вікна (запити об'єднуються, не частіше ~30 разів на секунду).
+    /// Вікна субтитрів і панелі оновлюють себе самі зі свого коду: запит на перемальовування дочірнього
+    /// вікна з іншого потоку може прийти між кадрами, і тоді egui створює порожнє вікно «egui window».
     pub fn repaint_all(&self) {
         if let Some(c) = self.ctx.get() {
-            let d = std::time::Duration::from_millis(33);
-            c.request_repaint_after(d);
-            c.request_repaint_after_for(d, egui::ViewportId::from_hash_of(OVERLAY_ID));
-            c.request_repaint_after_for(d, egui::ViewportId::from_hash_of(PANEL_ID));
+            c.request_repaint_after_for(std::time::Duration::from_millis(33), egui::ViewportId::ROOT);
         }
     }
 
