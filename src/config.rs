@@ -12,6 +12,13 @@ pub fn version_label() -> String {
     if v.contains("beta") { format!("{ma}.{mi} beta") } else { core.to_string() }
 }
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Короткий хеш коміту збірки (задається в GitHub Actions через GITHUB_SHA), щоб розрізняти збірки.
+pub fn build_id() -> &'static str {
+    match option_env!("GITHUB_SHA") {
+        Some(sha) if sha.len() >= 7 => &sha[..7],
+        _ => "local",
+    }
+}
 
 /// Спеціальні значення пристроїв (зберігаються в налаштуваннях; показуються локалізовано).
 pub const DEV_DEFAULT: &str = "";
