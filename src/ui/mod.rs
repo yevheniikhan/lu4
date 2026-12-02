@@ -1,0 +1,1149 @@
+//! Головне вікно lu4: тулбар, транскрипт у центрі, інспектор налаштувань праворуч, рядок стану внизу.
+pub mod fonts;
+pub mod overlay;
+pub mod state;
+pub mod widgets;
+
+use crate::audio;
+use crate::config::*;
+use crate::gemini::{self, Level};
+use crate::i18n::{self, set_lang, t, tf, Lang};
+use crate::logging;
+use crate::secrets::{GEMINI_KEY, VERTEX_KEY};
+use egui::{Align2, Color32, Margin, Pos2, Rect, RichText, Sense, Stroke, Vec2};
+use overlay::{fmt_hms, rotation_text};
+use state::Shared;
+use std::sync::Arc;
+use std::time::Duration;
+use widgets::*;
+
+const LANGS: &[&str] = &["uk", "en", "pl", "de", "fr", "es", "it", "pt", "cs", "sk", "ro", "lt", "lv", "et", "hu", "bg",
+                         "nl", "sv", "fi", "da", "no", "tr", "ja", "zh", "ko", "ar", "hi", "ka"];
+const MODELS: &[&str] = &["gemini-3.5-live-translate-preview"];
+
+#[derive(Clone, Copy, PartialEq)]
+enum Page { Connection, Audio, Subtitles, Session, Dialogue, Log }
+
+impl Page {
+    fn all() -> [(Page, Icon, &'static str); 6] {
+        [(Page::Connection, Icon::Key, "nav.connection"), (Page::Audio, Icon::Mic, "nav.audio"),
+         (Page::Subtitles, Icon::Subtitles, "nav.subtitles"), (Page::Session, Icon::Clock, "nav.sessions"),
+         (Page::Dialogue, Icon::Document, "nav.dialogue"), (Page::Log, Icon::List, "nav.log")]
+    }
+}
+
+pub struct App {
+    sh: Arc<Shared>,
+    fonts: Arc<Vec<String>>,
+    insp: Option<Page>,
+    gemini_key: String,
+    vertex_key: String,
+    show_key: bool,
+    inputs: Vec<String>,
+    outputs: Vec<String>,
+    applied_theme: Option<bool>,
+}
+
+/// Піктограма вікна й панелі задач: логотип «еквалайзер» (чорні смуги в силуеті кола).
+pub fn app_icon() -> egui::IconData {
+    let n = 64usize;
+    let mut rgba = vec![0u8; n * n * 4];
+    for y in 0..n {
+        for x in 0..n {
+            // 4×4 надвибірка для згладжування
+            let mut cov = 0u32;
+            for sy in 0..4 {
+                for sx in 0..4 {
+                    let fx = (x as f32 + (sx as f32 + 0.5) / 4.0) * 100.0 / n as f32;
+                    let fy = (y as f32 + (sy as f32 + 0.5) / 4.0) * 100.0 / n as f32;
+                    if widgets::logo_contains(fx, fy) {
+                        cov += 1;
+                    }
+                }
+            }
+            let i = (y * n + x) * 4;
+            rgba[i..i + 4].copy_from_slice(&[0, 0, 0, (cov * 255 / 16) as u8]);
+        }
+    }
+    egui::IconData { rgba, width: n as u32, height: n as u32 }
+}
+
+fn level_col(p: &Pal, l: Level) -> Color32 {
+    match l { Level::Ok => p.ok, Level::Warn => p.warn, Level::Error => p.err, Level::Info => p.text2 }
+}
+
+impl App {
+    pub fn new(cc: &eframe::CreationContext<'_>, sh: Arc<Shared>) -> Self {
+        let fonts = Arc::new(fonts::install(&cc.egui_ctx).names);
+        let _ = sh.ctx.set(cc.egui_ctx.clone());
+        *sh.ctrl.repaint.lock().unwrap() = Some(cc.egui_ctx.clone());
+        let gemini_key = sh.secrets.get(GEMINI_KEY);
+        let vertex_key = sh.secrets.get(VERTEX_KEY);
+        let need_setup = gemini_key.is_empty() && vertex_key.is_empty() && sh.settings.lock().unwrap().backend == BACKEND_GEMINI_KEY;
+        let mut app = Self {
+            sh, fonts, insp: if need_setup { Some(Page::Connection) } else { None },
+            gemini_key, vertex_key, show_key: false, inputs: vec![], outputs: vec![], applied_theme: None,
+        };
+        app.refresh_devices();
+        app.demo_from_env();
+        {
+            let mut s = app.sh.settings.lock().unwrap();
+            if !app.fonts.iter().any(|f| *f == s.overlay_font) {
+                s.overlay_font = app.fonts.first().cloned().unwrap_or_default();
+            }
+        }
+        app
+    }
+
+    /// Для знімків екрана: LU4_DEMO=1, LU4_PAGE=connection|audio|subtitles|session|dialogue|log
+    fn demo_from_env(&mut self) {
+        if let Ok(p) = std::env::var("LU4_PAGE") {
+            self.insp = match p.as_str() {
+                "connection" => Some(Page::Connection), "audio" => Some(Page::Audio), "subtitles" => Some(Page::Subtitles),
+                "session" => Some(Page::Session), "dialogue" => Some(Page::Dialogue), "log" => Some(Page::Log), _ => None,
+            };
+        }
+        if std::env::var("LU4_DEMO").is_err() {
+            return;
+        }
+        let mut l = self.sh.live.lock().unwrap();
+        l.add_event_line("EN → UK · 10:02:11".into(), false);
+        let pairs = [("Good morning, colleagues, and welcome to the round table on EUDR implementation.",
+                      "Доброго ранку, колеги, і ласкаво просимо на круглий стіл щодо впровадження EUDR."),
+                     ("Today we will discuss due diligence requirements for forest products and the role of certification.",
+                      "Сьогодні ми обговоримо вимоги належної перевірки для лісової продукції та роль сертифікації."),
+                     ("Operators will need geolocation data for every plot of land.",
+                      "Операторам знадобляться дані геолокації для кожної ділянки.")];
+        for (i, (en, uk)) in pairs.iter().enumerate() {
+            let time = format!("10:02:{:02}", 14 + i * 7);
+            l.lines[0].push_back(state::Line { time: time.clone(), lang: "en".into(), text: en.to_string(), reverse: false, event: false });
+            l.lines[1].push_back(state::Line { time, lang: "uk".into(), text: uk.to_string(), reverse: false, event: false });
+            l.ov_lines[0].push_back(en.to_string());
+            l.ov_lines[1].push_back(uk.to_string());
+        }
+        l.partial = ["The chain of custody certificate".into(), "Сертифікат ланцюга постачання".into()];
+        l.ov_partial = l.partial.clone();
+        l.metrics = Some(crate::controller::Metrics { elapsed: 1834.0, conn_age: 412.0, conn_label: "#3".into(), reconnects: 2,
+                                                      in_backlog: 0.2, out_backlog: 0.8, cost: 1.12 });
+        l.running = true;
+        l.levels = (-17.0, -9.0);
+        l.status = (tf("st.connected", &[&3, &"gemini-3.5-live-translate-preview, compression"]), Level::Ok);
+    }
+
+    fn refresh_devices(&mut self) {
+        self.inputs = audio::list_input_devices();
+        self.outputs = audio::list_output_devices();
+        let cables: Vec<&String> = self.inputs.iter().filter(|d| d.to_lowercase().contains("cable") || d.to_lowercase().contains("voicemeeter")).collect();
+        self.sh.live.lock().unwrap().log(format!("Devices: in {}, out {}{}", self.inputs.len(), self.outputs.len(),
+            if cables.is_empty() { String::new() } else { format!("; virtual cables: {}", cables.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")) }));
+    }
+
+    fn apply_theme(&mut self, ctx: &egui::Context, p: &Pal) {
+        if self.applied_theme == Some(p.dark) {
+            return;
+        }
+        self.applied_theme = Some(p.dark);
+        let mut v = if p.dark { egui::Visuals::dark() } else { egui::Visuals::light() };
+        v.panel_fill = p.panel;
+        v.window_fill = p.panel;
+        v.extreme_bg_color = p.surface;
+        v.faint_bg_color = p.raised;
+        v.code_bg_color = p.raised;
+        v.window_stroke = Stroke::new(1.0_f32, p.border);
+        v.window_corner_radius = egui::CornerRadius::ZERO;
+        v.menu_corner_radius = egui::CornerRadius::ZERO;
+        v.window_shadow = egui::Shadow { offset: [0, 4], blur: 14, spread: 0, color: Color32::from_black_alpha(70) };
+        v.popup_shadow = egui::Shadow { offset: [0, 3], blur: 8, spread: 0, color: Color32::from_black_alpha(60) };
+        let set = |w: &mut egui::style::WidgetVisuals, bg: Color32, stroke: Stroke, fg: Stroke| {
+            w.bg_fill = bg;
+            w.weak_bg_fill = bg;
+            w.bg_stroke = stroke;
+            w.fg_stroke = fg;
+            w.corner_radius = egui::CornerRadius::ZERO;
+            w.expansion = 0.0;
+        };
+        set(&mut v.widgets.noninteractive, p.panel, Stroke::new(1.0_f32, p.divider), Stroke::new(1.0_f32, p.text2));
+        set(&mut v.widgets.inactive, p.raised, Stroke::new(1.0_f32, p.border), Stroke::new(1.0_f32, p.text));
+        set(&mut v.widgets.hovered, p.hover, Stroke::new(1.0_f32, p.text3), Stroke::new(1.0_f32, p.text));
+        set(&mut v.widgets.active, p.pressed, Stroke::new(1.0_f32, p.accent), Stroke::new(1.0_f32, p.text));
+        set(&mut v.widgets.open, p.pressed, Stroke::new(1.0_f32, p.accent), Stroke::new(1.0_f32, p.text));
+        v.selection.bg_fill = if p.dark { p.accent_dim } else { p.accent_dim };
+        v.selection.stroke = Stroke::new(1.0_f32, if p.dark { Color32::WHITE } else { p.accent });
+        v.hyperlink_color = p.accent;
+        v.handle_shape = egui::style::HandleShape::Rect { aspect_ratio: 0.55 };
+        v.slider_trailing_fill = true;
+        v.text_cursor.stroke = Stroke::new(2.0_f32, p.accent);
+        v.striped = false;
+        ctx.set_visuals(v);
+        ctx.style_mut(|st| {
+            st.spacing.item_spacing = Vec2::new(8.0, 6.0);
+            st.spacing.button_padding = Vec2::new(10.0, 4.0);
+            st.spacing.interact_size = Vec2::new(40.0, 26.0);
+            st.spacing.slider_width = 190.0;
+            st.spacing.combo_width = 260.0;
+            st.spacing.scroll = egui::style::ScrollStyle::thin();
+            st.spacing.menu_margin = Margin::same(4);
+            st.text_styles.insert(egui::TextStyle::Body, ui_font(13.5));
+            st.text_styles.insert(egui::TextStyle::Button, ui_font(13.0));
+            st.text_styles.insert(egui::TextStyle::Small, ui_font(11.5));
+            st.text_styles.insert(egui::TextStyle::Monospace, mono(12.5));
+            st.text_styles.insert(egui::TextStyle::Heading, semibold(15.0));
+        });
+    }
+
+    fn save(&mut self) {
+        if self.gemini_key.trim() != self.sh.secrets.get(GEMINI_KEY) {
+            self.sh.secrets.set(GEMINI_KEY, &self.gemini_key);
+        }
+        if self.vertex_key.trim() != self.sh.secrets.get(VERTEX_KEY) {
+            self.sh.secrets.set(VERTEX_KEY, &self.vertex_key);
+        }
+        self.sh.save_settings();
+    }
+
+    fn hotkeys(&mut self, ctx: &egui::Context) {
+        let (f8, f9, f10, f11, ctrl_l, ctrl_s) = ctx.input(|i| (i.key_pressed(egui::Key::F8), i.key_pressed(egui::Key::F9),
+            i.key_pressed(egui::Key::F10), i.key_pressed(egui::Key::F11), i.modifiers.command && i.key_pressed(egui::Key::L),
+            i.modifiers.command && i.key_pressed(egui::Key::S)));
+        if f8 { self.sh.toggle_direction(); }
+        if f9 { self.save(); self.sh.toggle_run(); }
+        if f10 { self.sh.toggle_pause(); }
+        if f11 { self.sh.toggle_voice(); }
+        if ctrl_l {
+            let mut s = self.sh.settings.lock().unwrap();
+            s.overlay_enabled = !s.overlay_enabled;
+        }
+        if ctrl_s {
+            self.save();
+            self.sh.status(t("saved").into(), Level::Ok);
+        }
+    }
+
+    // ================================================================ тулбар
+    fn toolbar(&mut self, ui: &mut egui::Ui, p: &Pal) {
+        let running = self.sh.is_running();
+        let (s, e) = {
+            let s = self.sh.settings.lock().unwrap();
+            (s.clone(), s.effective())
+        };
+        let (metrics, levels, live_running) = {
+            let l = self.sh.live.lock().unwrap();
+            (l.metrics.clone(), l.levels, l.running)
+        };
+        let paused = self.sh.ctrl.paused.load(std::sync::atomic::Ordering::Relaxed);
+        let running = running || live_running;
+        ui.horizontal_centered(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            // логотип
+            let (r, _) = ui.allocate_exact_size(Vec2::new(20.0, 20.0), Sense::hover());
+            paint_logo(ui.painter(), r, if p.dark { p.text } else { Color32::BLACK });
+            ui.label(RichText::new("lu4").font(semibold(16.0)).color(p.text));
+            ui.label(RichText::new(version_label()).font(ui_font(11.0)).color(p.text3));
+            vsep(ui, p, 28.0);
+            // старт/стоп
+            let (icon, label, variant) = if running { (Icon::Stop, t("btn.stop"), 2) } else { (Icon::Play, t("btn.start"), 1) };
+            if button(ui, p, Some(icon), label, variant, 104.0, 32.0).on_hover_text("F9").clicked() {
+                self.save();
+                self.sh.toggle_run();
+            }
+            ui.add_space(4.0);
+            // напрямок
+            let (fwd, rev) = if s.is_reverse() {
+                (format!("{} → {}", e.target_lang.to_uppercase(), e.source_lang.to_uppercase()),
+                 format!("{} → {}", e.source_lang.to_uppercase(), e.target_lang.to_uppercase()))
+            } else {
+                (format!("{} → {}", e.source_lang.to_uppercase(), e.target_lang.to_uppercase()),
+                 format!("{} → {}", e.target_lang.to_uppercase(), e.source_lang.to_uppercase()))
+            };
+            let mut d = s.direction.clone();
+            let r = ui.scope(|ui| segmented(ui, p, &mut d, &[("forward", fwd), ("reverse", rev)], Some(&[p.accent, p.reverse])));
+            if r.inner {
+                self.sh.toggle_direction();
+            }
+            r.response.on_hover_text(format!("{} · F8", t("aud.reverse")));
+            vsep(ui, p, 28.0);
+            if toggle(ui, p, Icon::Pause, t("tog.pause"), paused, "F10").clicked() { self.sh.toggle_pause(); }
+            if toggle(ui, p, if s.voice_enabled { Icon::Speaker } else { Icon::Mute }, t("tog.voice"), s.voice_enabled, "F11").clicked() {
+                self.sh.toggle_voice();
+            }
+            if toggle(ui, p, Icon::Subtitles, t("tog.subtitles"), s.overlay_enabled, "Ctrl+L").clicked() {
+                let mut g = self.sh.settings.lock().unwrap();
+                g.overlay_enabled = !g.overlay_enabled;
+            }
+            if toggle(ui, p, Icon::Panel, t("tog.panel"), s.floating_enabled, t("sub.panel_show")).clicked() {
+                let mut g = self.sh.settings.lock().unwrap();
+                g.floating_enabled = !g.floating_enabled;
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                let cost = self.sh.dialogue_cost();
+                readout(ui, p, t("m.dialogue_cost"), &format!("USD {cost:.3}"), p.text, 96.0)
+                    .on_hover_text(t("m.dialogue_cost_hint"));
+                let (rot, warn) = match &metrics {
+                    Some(m) if live_running && m.conn_age > 0.0 => {
+                        let (t_, w) = rotation_text(&s, m.conn_age);
+                        (t_.trim_start_matches("⟳ ").to_string(), w)
+                    }
+                    _ => ("--:--".into(), false),
+                };
+                readout(ui, p, t("m.rotation"), &rot, if warn { p.warn } else { p.text }, 72.0)
+                    .on_hover_text(t("m.rotation_hint"));
+                let tc = metrics.as_ref().filter(|_| live_running).map(|m| fmt_hms(m.elapsed)).unwrap_or_else(|| "0:00:00".into());
+                readout(ui, p, t("m.session"), &tc, if live_running { p.text } else { p.text3 }, 76.0);
+                vsep(ui, p, 28.0);
+                let (a, b) = if live_running { levels } else { (-90.0, -90.0) };
+                meter_pair(ui, p, [t("m.input"), t("m.output")], [a, b], 170.0);
+            });
+        });
+    }
+
+    // ================================================================ рядок стану
+    fn status_bar(&mut self, ui: &mut egui::Ui, p: &Pal) {
+        let ((msg, lvl), metrics, running) = {
+            let l = self.sh.live.lock().unwrap();
+            (l.status.clone(), l.metrics.clone(), l.running)
+        };
+        ui.horizontal_centered(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            led(ui, if running { p.ok } else { level_col(p, lvl) }, 7.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                if icon_button(ui, p, Icon::Contrast, 22.0, false, t("theme.dark")).clicked() {
+                    let mut g = self.sh.settings.lock().unwrap();
+                    g.dark_theme = !g.dark_theme;
+                }
+                for (code, lbl) in [("en", "EN"), ("uk", "UA")] {
+                    let on = i18n::lang() == i18n::lang_from_code(code);
+                    let r = ui.add(egui::Label::new(RichText::new(lbl).font(semibold(10.5)).color(if on { p.text } else { p.text3 }))
+                        .sense(Sense::click())).on_hover_text(t("ui.lang"));
+                    if r.clicked() {
+                        set_lang(i18n::lang_from_code(code));
+                        self.sh.settings.lock().unwrap().ui_lang = code.into();
+                    }
+                    ui.add_space(4.0);
+                }
+                vsep(ui, p, 14.0);
+                ui.add_space(4.0);
+                let item = |ui: &mut egui::Ui, label: &str, value: String| {
+                    ui.label(RichText::new(value).font(mono(11.5)).color(p.text2));
+                    ui.label(RichText::new(label).font(ui_font(11.5)).color(p.text3));
+                };
+                if let Some(m) = metrics.filter(|_| running) {
+                    item(ui, t("m.session_cost"), format!("USD {:.3}", m.cost));
+                    vsep(ui, p, 14.0);
+                    item(ui, t("m.voice_queue"), format!("{:.1} s", m.out_backlog));
+                    vsep(ui, p, 14.0);
+                    item(ui, t("m.in_buffer"), format!("{:.1} s", m.in_backlog));
+                    vsep(ui, p, 14.0);
+                    item(ui, t("m.reconnects"), m.reconnects.to_string());
+                    vsep(ui, p, 14.0);
+                    item(ui, t("m.connection"), m.conn_label.clone());
+                    vsep(ui, p, 14.0);
+                }
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.add(egui::Label::new(RichText::new(msg).font(ui_font(12.0)).color(level_col(p, lvl))).truncate());
+                });
+            });
+        });
+    }
+
+    // ================================================================ рейка інспектора
+    fn rail(&mut self, ui: &mut egui::Ui, p: &Pal) {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        for (page, icon, key) in Page::all() {
+            let active = self.insp == Some(page);
+            let r = icon_button(ui, p, icon, 44.0, active, t(key));
+            if active {
+                ui.painter().rect_filled(Rect::from_min_size(r.rect.left_top(), Vec2::new(2.0, r.rect.height())), 0.0, p.accent);
+            }
+            if r.clicked() {
+                self.insp = if active { None } else { Some(page) };
+            }
+        }
+    }
+
+    // ================================================================ транскрипт
+    fn transcript(&mut self, ui: &mut egui::Ui, p: &Pal) {
+        let (lines, partial, running) = {
+            let l = self.sh.live.lock().unwrap();
+            ([l.lines[0].clone(), l.lines[1].clone()], l.partial.clone(), l.running)
+        };
+        let e = self.sh.settings.lock().unwrap().effective();
+        let rev = e.is_reverse();
+        // шапка
+        let full = ui.available_rect_before_wrap();
+        let head = Rect::from_min_size(full.min, Vec2::new(full.width(), 38.0));
+        ui.painter().rect_filled(head, 0.0, p.panel);
+        ui.painter().line_segment([head.left_bottom(), head.right_bottom()], Stroke::new(1.0_f32, p.divider));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(head.shrink2(Vec2::new(14.0, 0.0))), |ui| {
+            ui.horizontal_centered(|ui| {
+                ui.label(caps(t("tr.title"), p));
+                ui.add_space(8.0);
+                let (folder, sessions, n) = {
+                    let d = self.sh.dialogue.lock().unwrap();
+                    (d.folder.clone(), d.sessions, d.translated_lines())
+                };
+                let info = match &folder {
+                    Some(f) => tf("dlg.info", &[&f.file_name().map(|x| x.to_string_lossy().to_string()).unwrap_or_default(), &sessions, &n]),
+                    None => t("dlg.not_started").into(),
+                };
+                ui.add(egui::Label::new(RichText::new(info).font(ui_font(11.5)).color(p.text3)).truncate());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    if icon_button(ui, p, Icon::Close, 30.0, false, t("dlg.clear")).clicked() { self.sh.live.lock().unwrap().clear_text(); }
+                    if icon_button(ui, p, Icon::Folder, 30.0, false, t("dlg.folder")).clicked() {
+                        let path = folder.clone().unwrap_or_else(|| e.output_dir.clone().into());
+                        let _ = std::fs::create_dir_all(&path);
+                        let _ = open::that(path);
+                    }
+                    if icon_button(ui, p, Icon::External, 30.0, false, t("dlg.open_html")).clicked() { self.open_html(); }
+                    if icon_button(ui, p, Icon::Export, 30.0, false, t("dlg.save_as")).clicked() { self.save_dialogue_as(); }
+                    if icon_button(ui, p, Icon::Plus, 30.0, false, t("dlg.new")).clicked() { self.new_dialogue(); }
+                });
+            });
+        });
+        // дві панелі
+        let body = Rect::from_min_max(Pos2::new(full.left(), head.bottom() + 1.0), full.max);
+        let mid = body.center().x.round();
+        let panes = [Rect::from_min_max(body.min, Pos2::new(mid, body.bottom())),
+                     Rect::from_min_max(Pos2::new(mid + 1.0, body.top()), body.max)];
+        ui.painter().rect_filled(body, 0.0, p.surface);
+        ui.painter().line_segment([Pos2::new(mid + 0.5, body.top()), Pos2::new(mid + 0.5, body.bottom())], Stroke::new(1.0_f32, p.divider));
+        for i in 0..2 {
+            let r = panes[i];
+            let ph = Rect::from_min_size(r.min, Vec2::new(r.width(), 30.0));
+            ui.painter().line_segment([ph.left_bottom(), ph.right_bottom()], Stroke::new(1.0_f32, p.divider));
+            let lang = if i == 0 { &e.source_lang } else { &e.target_lang };
+            ui.scope_builder(egui::UiBuilder::new().max_rect(ph.shrink2(Vec2::new(14.0, 0.0))), |ui| {
+                ui.horizontal_centered(|ui| {
+                    ui.label(caps(if i == 0 { t("col.original") } else { t("col.translation") }, p));
+                    ui.label(RichText::new(lang.to_uppercase()).font(semibold(10.5)).color(p.dir(rev)));
+                    if running && !partial[i].is_empty() {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(RichText::new(t("tr.live")).font(semibold(9.5)).color(p.err).extra_letter_spacing(0.8));
+                            led(ui, p.err, 6.0);
+                        });
+                    }
+                });
+            });
+            let content = Rect::from_min_max(Pos2::new(r.left(), ph.bottom() + 1.0), r.max);
+            ui.scope_builder(egui::UiBuilder::new().max_rect(content), |ui| {
+                egui::ScrollArea::vertical().id_salt(("pane", i)).stick_to_bottom(true).auto_shrink([false, false]).show(ui, |ui| {
+                    ui.add_space(10.0);
+                    let text_size = if i == 1 { 15.5 } else { 14.5 };
+                    if lines[i].is_empty() && partial[i].is_empty() {
+                        ui.add_space(content.height() * 0.35);
+                        ui.vertical_centered(|ui| { ui.label(RichText::new(t("tr.empty")).font(ui_font(12.5)).color(p.text3)); });
+                    }
+                    for l in &lines[i] {
+                        if l.event {
+                            let (rr, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 26.0), Sense::hover());
+                            let painter = ui.painter();
+                            let g = painter.layout_no_wrap(l.text.to_uppercase(), semibold(9.5), p.text3);
+                            let tw = g.size().x + 16.0;
+                            let y = rr.center().y;
+                            painter.line_segment([Pos2::new(rr.left() + 14.0, y), Pos2::new(rr.center().x - tw / 2.0, y)], Stroke::new(1.0_f32, p.divider));
+                            painter.line_segment([Pos2::new(rr.center().x + tw / 2.0, y), Pos2::new(rr.right() - 14.0, y)], Stroke::new(1.0_f32, p.divider));
+                            painter.galley(Pos2::new(rr.center().x - g.size().x / 2.0, y - g.size().y / 2.0), g, p.text3);
+                            continue;
+                        }
+                        ui.horizontal_top(|ui| {
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            ui.add_space(14.0);
+                            let (tr, _) = ui.allocate_exact_size(Vec2::new(62.0, 20.0), Sense::hover());
+                            ui.painter().text(Pos2::new(tr.left(), tr.top() + 3.0), Align2::LEFT_TOP, &l.time, mono(11.0), p.text3);
+                            let (lr, _) = ui.allocate_exact_size(Vec2::new(28.0, 20.0), Sense::hover());
+                            ui.painter().text(Pos2::new(lr.left(), lr.top() + 3.0), Align2::LEFT_TOP, l.lang.to_uppercase(), semibold(10.0), p.dir(l.reverse));
+                            let w = ui.available_width() - 14.0;
+                            ui.allocate_ui_with_layout(Vec2::new(w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                                ui.set_width(w);
+                                ui.add(egui::Label::new(RichText::new(&l.text).font(ui_font(text_size)).color(p.text)).wrap());
+                            });
+                        });
+                        ui.add_space(8.0);
+                    }
+                    if !partial[i].is_empty() {
+                        ui.horizontal_top(|ui| {
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            ui.add_space(14.0 + 62.0 + 28.0);
+                            let blink = (ui.input(|i| i.time) * 2.0) as i64 % 2 == 0;
+                            let w = ui.available_width() - 14.0;
+                            ui.allocate_ui_with_layout(Vec2::new(w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                                ui.set_width(w);
+                                ui.add(egui::Label::new(RichText::new(format!("{}{}", partial[i], if blink { " ▍" } else { "  " }))
+                                    .font(ui_font(text_size)).color(p.text3).italics()).wrap());
+                            });
+                        });
+                    }
+                    ui.add_space(14.0);
+                });
+            });
+        }
+        ui.allocate_rect(full, Sense::hover());
+    }
+
+    // ================================================================ інспектор
+    fn inspector(&mut self, ui: &mut egui::Ui, p: &Pal, page: Page) {
+        let title = Page::all().iter().find(|(pg, _, _)| *pg == page).map(|(_, _, k)| t(k)).unwrap_or("");
+        let head = Rect::from_min_size(ui.max_rect().min, Vec2::new(ui.max_rect().width(), 38.0));
+        ui.painter().line_segment([head.left_bottom(), head.right_bottom()], Stroke::new(1.0_f32, p.divider));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(head.shrink2(Vec2::new(14.0, 0.0))), |ui| {
+            ui.horizontal_centered(|ui| {
+                ui.label(RichText::new(title).font(semibold(13.5)).color(p.text));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if icon_button(ui, p, Icon::Close, 26.0, false, t("insp.close")).clicked() { self.insp = None; }
+                });
+            });
+        });
+        let body = Rect::from_min_max(Pos2::new(head.left(), head.bottom() + 1.0), ui.max_rect().max);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
+            egui::ScrollArea::vertical().id_salt(("insp", page as u8)).auto_shrink([false, false]).show(ui, |ui| {
+                egui::Frame::new().inner_margin(Margin { left: 14, right: 14, top: 4, bottom: 18 }).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    match page {
+                        Page::Connection => self.page_connection(ui, p),
+                        Page::Audio => self.page_audio(ui, p),
+                        Page::Subtitles => self.page_subtitles(ui, p),
+                        Page::Session => self.page_session(ui, p),
+                        Page::Dialogue => self.page_dialogue(ui, p),
+                        Page::Log => self.page_log(ui, p),
+                    }
+                });
+            });
+        });
+        ui.allocate_rect(ui.max_rect(), Sense::hover());
+    }
+
+    fn device_combo(ui: &mut egui::Ui, id: &str, value: &mut String, devices: &[String], specials: &[(&str, &str)]) {
+        let shown = specials.iter().find(|(c, _)| *c == value.as_str()).map(|(_, l)| t(l).to_string())
+            .unwrap_or_else(|| if value.is_empty() { t("aud.default").to_string() } else { value.clone() });
+        let w = (ui.available_width() - 4.0).max(160.0);
+        egui::ComboBox::from_id_salt(id).width(w).selected_text(shown).truncate().show_ui(ui, |ui| {
+            for (code, label) in specials {
+                ui.selectable_value(value, code.to_string(), t(label));
+            }
+            if !devices.is_empty() {
+                ui.separator();
+            }
+            for d in devices {
+                ui.selectable_value(value, d.clone(), d);
+            }
+        });
+    }
+
+    fn colour(ui: &mut egui::Ui, hex: &mut String) {
+        let mut c = parse_hex(hex);
+        if ui.color_edit_button_srgb(&mut c).changed() {
+            *hex = to_hex(c);
+        }
+        ui.label(RichText::new(hex.as_str()).font(mono(11.5)).color(ui.visuals().weak_text_color()));
+    }
+
+    // ---------------------------------------------------------------- підключення
+    fn page_connection(&mut self, ui: &mut egui::Ui, p: &Pal) {
+        let mut s = self.sh.settings.lock().unwrap().clone();
+        if section_header(ui, p, "conn-method", t("conn.method"), true) {
+            ui.add_space(4.0);
+            for (code, key) in [(BACKEND_GEMINI_KEY, "conn.gemini_key"), (BACKEND_VERTEX_ADC, "conn.vertex_adc"),
+                                (BACKEND_VERTEX_SA, "conn.vertex_sa"), (BACKEND_VERTEX_EXPRESS, "conn.vertex_express")] {
+                let sel = s.backend == code;
+                let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 30.0), Sense::click());
+                let painter = ui.painter();
+                painter.rect_filled(r, 0.0, if sel { p.raised } else if resp.hovered() { p.hover.gamma_multiply(0.5) } else { Color32::TRANSPARENT });
+                if sel {
+                    painter.rect_filled(Rect::from_min_size(r.min, Vec2::new(2.0, r.height())), 0.0, p.accent);
+                }
+                painter.text(Pos2::new(r.left() + 12.0, r.center().y), Align2::LEFT_CENTER, t(key), ui_font(12.5), if sel { p.text } else { p.text2 });
+                if resp.clicked() { s.backend = code.into(); }
+            }
+            ui.add_space(8.0);
+        }
+        if s.backend == BACKEND_GEMINI_KEY {
+            if section_header(ui, p, "conn-key", t("conn.gemini_key"), true) {
+                ui.add_space(6.0);
+                let show = self.show_key;
+                row(ui, p, t("conn.api_key"), |ui| {
+                    ui.add(egui::TextEdit::singleline(&mut self.gemini_key).password(!show).desired_width(ui.available_width() - 40.0).font(mono(12.5)));
+                    if icon_button(ui, p, Icon::Contrast, 26.0, show, "show / hide").clicked() { self.show_key = !self.show_key; }
+                });
+                row(ui, p, "", |ui| {
+                    if button(ui, p, Some(Icon::External), t("conn.get_key"), 0, 0.0, 26.0).clicked() { let _ = open::that("https://aistudio.google.com/apikey"); }
+                });
+                hint(ui, p, t("conn.billing_hint"));
+                ui.add_space(8.0);
+            }
+        } else if section_header(ui, p, "conn-vertex", "Google Cloud Agent Platform", true) {
+            ui.add_space(6.0);
+            if s.backend != BACKEND_VERTEX_EXPRESS {
+                row(ui, p, t("conn.project"), |ui| ui.add(egui::TextEdit::singleline(&mut s.vertex_project).hint_text(t("conn.project_hint")).desired_width(ui.available_width())));
+                row(ui, p, t("conn.location"), |ui| ui.add(egui::TextEdit::singleline(&mut s.vertex_location).desired_width(120.0)));
+                hint(ui, p, t("conn.location_hint"));
+            }
+            if s.backend == BACKEND_VERTEX_SA {
+                row(ui, p, t("conn.sa_file"), |ui| {
+                    ui.add(egui::TextEdit::singleline(&mut s.vertex_sa_file).desired_width(ui.available_width() - 90.0));
+                    if button(ui, p, None, t("btn.choose"), 0, 0.0, 26.0).clicked() {
+                        if let Some(f) = rfd::FileDialog::new().add_filter("JSON", &["json"]).pick_file() {
+                            s.vertex_sa_file = f.display().to_string();
+                            if s.vertex_project.is_empty() {
+                                if let Ok(Ok(v)) = std::fs::read_to_string(&f).map(|t| serde_json::from_str::<serde_json::Value>(&t)) {
+                                    if let Some(pid) = v["project_id"].as_str() { s.vertex_project = pid.to_string(); }
+                                }
+                            }
+                        }
+                    }
+                });
+            }
+            if s.backend == BACKEND_VERTEX_EXPRESS {
+                let show = self.show_key;
+                row(ui, p, t("conn.express_key"), |ui| {
+                    ui.add(egui::TextEdit::singleline(&mut self.vertex_key).password(!show).desired_width(ui.available_width() - 40.0).font(mono(12.5)));
+                    if icon_button(ui, p, Icon::Contrast, 26.0, show, "show / hide").clicked() { self.show_key = !self.show_key; }
+                });
+            }
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                if s.backend == BACKEND_VERTEX_ADC {
+                    if button(ui, p, Some(Icon::Key), t("conn.gcloud_login"), 1, 0.0, 28.0).clicked() { gcloud_login(&self.sh, &s.vertex_project); }
+                    if button(ui, p, Some(Icon::External), t("conn.install_gcloud"), 0, 0.0, 28.0).clicked() { let _ = open::that("https://cloud.google.com/sdk/docs/install"); }
+                }
+                if button(ui, p, Some(Icon::External), t("conn.enable_api"), 0, 0.0, 28.0).clicked() { let _ = open::that("https://console.cloud.google.com/apis/library/aiplatform.googleapis.com"); }
+                if button(ui, p, Some(Icon::External), t("conn.billing"), 0, 0.0, 28.0).clicked() { let _ = open::that("https://console.cloud.google.com/billing"); }
+                if button(ui, p, Some(Icon::External), t("conn.iam"), 0, 0.0, 28.0).clicked() { let _ = open::that("https://console.cloud.google.com/iam-admin/iam"); }
+            });
+            hint(ui, p, t("conn.vertex_hint"));
+            ui.add_space(8.0);
+        }
+        if section_header(ui, p, "conn-model", t("conn.model"), true) {
+            ui.add_space(6.0);
+            row(ui, p, t("conn.model"), |ui| {
+                egui::ComboBox::from_id_salt("model").width(ui.available_width() - 4.0).selected_text(&s.model).show_ui(ui, |ui| {
+                    for m in MODELS { ui.selectable_value(&mut s.model, m.to_string(), *m); }
+                });
+            });
+            row(ui, p, "", |ui| ui.add(egui::TextEdit::singleline(&mut s.model).font(mono(12.0)).desired_width(ui.available_width())));
+            row(ui, p, t("conn.api_version"), |ui| {
+                egui::ComboBox::from_id_salt("apiv").width(110.0).selected_text(if s.api_version.is_empty() { "auto" } else { &s.api_version })
+                    .show_ui(ui, |ui| {
+                        for v in ["", "v1beta", "v1alpha", "v1beta1", "v1"] {
+                            ui.selectable_value(&mut s.api_version, v.to_string(), if v.is_empty() { "auto" } else { v });
+                        }
+                    });
+            });
+            for (label, which) in [(t("conn.src_lang"), 0), (t("conn.tgt_lang"), 1)] {
+                row(ui, p, label, |ui| {
+                    let field = if which == 0 { &mut s.source_lang } else { &mut s.target_lang };
+                    egui::ComboBox::from_id_salt(("lang", which)).width(110.0).selected_text(field.to_uppercase()).show_ui(ui, |ui| {
+                        for l in LANGS { ui.selectable_value(field, l.to_string(), l.to_uppercase()); }
+                    });
+                });
+            }
+            row(ui, p, "", |ui| ui.checkbox(&mut s.echo_target, t("conn.echo")));
+            ui.add_space(6.0);
+            row(ui, p, "", |ui| {
+                if button(ui, p, Some(Icon::Plug), t("conn.test"), 1, 0.0, 30.0).clicked() {
+                    self.sh.secrets.set(GEMINI_KEY, &self.gemini_key);
+                    self.sh.secrets.set(VERTEX_KEY, &self.vertex_key);
+                    test_connection(&self.sh, s.effective());
+                }
+            });
+            ui.add_space(8.0);
+        }
+        *self.sh.settings.lock().unwrap() = s;
+    }
+
+    // ---------------------------------------------------------------- аудіо
+    fn page_audio(&mut self, ui: &mut egui::Ui, p: &Pal) {
+        let mut s = self.sh.settings.lock().unwrap().clone();
+        let (inputs, outputs) = (self.inputs.clone(), self.outputs.clone());
+        let sh = self.sh.clone();
+        let mut refresh = false;
+        if section_header(ui, p, "aud-src", t("aud.source"), true) {
+            ui.add_space(6.0);
+            let kinds = [("device", t("aud.k_device").to_string()), ("loopback", t("aud.k_loopback").to_string()), ("file", t("aud.k_file").to_string())];
+            row(ui, p, t("aud.kind"), |ui| segmented(ui, p, &mut s.input_kind, &kinds, None));
+            match s.input_kind.as_str() {
+                "loopback" => {
+                    row(ui, p, t("aud.output_dev"), |ui| Self::device_combo(ui, "loop", &mut s.loopback_device, &outputs, &[(DEV_DEFAULT, "aud.default")]));
+                    hint(ui, p, t("aud.loopback"));
+                }
+                "file" => {
+                    row(ui, p, t("aud.file_path"), |ui| {
+                        ui.add(egui::TextEdit::singleline(&mut s.input_file).desired_width(ui.available_width() - 90.0));
+                        if button(ui, p, None, t("btn.choose"), 0, 0.0, 26.0).clicked() {
+                            if let Some(f) = rfd::FileDialog::new().add_filter("Audio", &["wav", "mp3", "flac", "ogg", "m4a", "aac"]).pick_file() {
+                                s.input_file = f.display().to_string();
+                            }
+                        }
+                    });
+                    row(ui, p, "", |ui| {
+                        ui.checkbox(&mut s.file_loop, t("aud.file_loop"));
+                        ui.checkbox(&mut s.file_play_source, t("aud.file_hear"));
+                    });
+                    row(ui, p, t("aud.volume"), |ui| ui.add(egui::Slider::new(&mut s.file_source_volume, 0.0..=1.0).show_value(false)));
+                }
+                _ => {
+                    row(ui, p, t("aud.input_dev"), |ui| Self::device_combo(ui, "in", &mut s.input_device, &inputs, &[(DEV_DEFAULT, "aud.default")]));
+                }
+            }
+            row(ui, p, t("aud.channel"), |ui| {
+                let ch = [("mix", "L+R".to_string()), ("left", "L".to_string()), ("right", "R".to_string())];
+                segmented(ui, p, &mut s.input_channel, &ch, None);
+            });
+            row(ui, p, t("aud.gain"), |ui| ui.add(egui::Slider::new(&mut s.input_gain_db, -20.0..=30.0).step_by(0.5).suffix(" dB")));
+            row(ui, p, "", |ui| {
+                if button(ui, p, Some(Icon::Refresh), t("btn.refresh_devices"), 0, 0.0, 26.0).clicked() { refresh = true; }
+                if button(ui, p, Some(Icon::External), "VB-Audio Cable", 0, 0.0, 26.0).clicked() { let _ = open::that("https://vb-audio.com/Cable/"); }
+            });
+            hint(ui, p, t("aud.vbcable_hint"));
+            ui.add_space(8.0);
+        }
+        if section_header(ui, p, "aud-out", t("aud.voice"), true) {
+            ui.add_space(6.0);
+            row(ui, p, t("aud.main_out"), |ui| {
+                let w = ui.available_width() - 34.0;
+                ui.scope(|ui| { ui.set_max_width(w); Self::device_combo(ui, "out", &mut s.output_device, &outputs, &[(DEV_DEFAULT, "aud.default"), (DEV_NONE, "aud.none")]); });
+                if icon_button(ui, p, Icon::Tone, 28.0, false, t("btn.test_tone")).clicked() { test_tone(&sh, s.output_device.clone()); }
+            });
+            row(ui, p, t("aud.volume"), |ui| ui.add(egui::Slider::new(&mut s.output_volume, 0.0..=1.5).show_value(false)));
+            row(ui, p, t("aud.monitor"), |ui| {
+                let w = ui.available_width() - 34.0;
+                ui.scope(|ui| { ui.set_max_width(w); Self::device_combo(ui, "mon", &mut s.monitor_device, &outputs, &[(DEV_NONE, "aud.none"), (DEV_DEFAULT, "aud.default")]); });
+                if icon_button(ui, p, Icon::Tone, 28.0, false, t("btn.test_tone")).clicked() { test_tone(&sh, s.monitor_device.clone()); }
+            });
+            row(ui, p, t("aud.volume"), |ui| ui.add(egui::Slider::new(&mut s.monitor_volume, 0.0..=1.5).show_value(false)));
+            row(ui, p, t("aud.backlog"), |ui| ui.add(egui::Slider::new(&mut s.max_voice_backlog_s, 0.0..=20.0).step_by(0.5).suffix(" s")));
+            ui.add_space(8.0);
+        }
+        if section_header(ui, p, "aud-rev", t("aud.reverse"), false) {
+            ui.add_space(6.0);
+            row(ui, p, t("aud.rev_src"), |ui| Self::device_combo(ui, "rin", &mut s.reverse_input_device, &inputs, &[(DEV_SAME, "aud.same"), (DEV_DEFAULT, "aud.default")]));
+            row(ui, p, t("aud.voice"), |ui| {
+                let w = ui.available_width() - 34.0;
+                ui.scope(|ui| { ui.set_max_width(w); Self::device_combo(ui, "rout", &mut s.reverse_output_device, &outputs, &[(DEV_SAME, "aud.same"), (DEV_DEFAULT, "aud.default"), (DEV_NONE, "aud.none")]); });
+                if icon_button(ui, p, Icon::Tone, 28.0, false, t("btn.test_tone")).clicked() {
+                    let d = if s.reverse_output_device == DEV_SAME { s.output_device.clone() } else { s.reverse_output_device.clone() };
+                    test_tone(&sh, d);
+                }
+            });
+            row(ui, p, t("aud.monitor"), |ui| Self::device_combo(ui, "rmon", &mut s.reverse_monitor_device, &outputs, &[(DEV_SAME, "aud.same"), (DEV_NONE, "aud.none"), (DEV_DEFAULT, "aud.default")]));
+            hint(ui, p, t("aud.rev_hint"));
+            ui.add_space(8.0);
+        }
+        if section_header(ui, p, "aud-eco", t("aud.economy"), false) {
+            ui.add_space(6.0);
+            row(ui, p, "", |ui| ui.checkbox(&mut s.gate_enabled, t("aud.gate")));
+            row(ui, p, t("aud.gate_db"), |ui| ui.add(egui::Slider::new(&mut s.gate_threshold_db, -80.0..=-10.0).suffix(" dB")));
+            row(ui, p, t("aud.gate_hang"), |ui| ui.add(egui::Slider::new(&mut s.gate_hang_ms, 200..=5000).suffix(" ms")));
+            row(ui, p, t("aud.in_buffer"), |ui| ui.add(egui::Slider::new(&mut s.max_input_buffer_s, 5.0..=120.0).suffix(" s")));
+            ui.add_space(8.0);
+        }
+        *self.sh.ctrl.volumes.lock().unwrap() = (s.output_volume, s.monitor_volume);
+        *self.sh.settings.lock().unwrap() = s;
+        if refresh {
+            self.refresh_devices();
+        }
+    }
+
+    // ---------------------------------------------------------------- субтитри
+    fn page_subtitles(&mut self, ui: &mut egui::Ui, p: &Pal) {
+        let mut s = self.sh.settings.lock().unwrap().clone();
+        let monitor = ui.ctx().input(|i| i.viewport().monitor_size).unwrap_or(Vec2::new(1920.0, 1080.0));
+        let sh = self.sh.clone();
+        if section_header(ui, p, "sub-style", t("sub.style"), true) {
+            ui.add_space(8.0);
+            // мініатюри стилів
+            let w = ((ui.available_width() - 8.0) / 2.0).floor();
+            egui::Grid::new("presets").num_columns(2).spacing(Vec2::new(8.0, 8.0)).show(ui, |ui| {
+                for (k, pr) in PRESETS.iter().enumerate() {
+                    let name = if i18n::lang() == Lang::En { pr.name_en } else { pr.name_uk };
+                    let (r, resp) = ui.allocate_exact_size(Vec2::new(w, 44.0), Sense::click());
+                    let painter = ui.painter();
+                    let bgc = parse_hex(pr.bg);
+                    let checker = if pr.bg_alpha < 0.5 { Color32::from_rgb(0x55, 0x65, 0x78) } else { Color32::TRANSPARENT };
+                    painter.rect_filled(r, 0.0, checker);
+                    painter.rect_filled(r, 0.0, Color32::from_rgba_unmultiplied(bgc[0], bgc[1], bgc[2], (pr.bg_alpha * 255.0) as u8));
+                    let fgc = parse_hex(pr.fg);
+                    let galley = painter.layout_no_wrap("Аа Bb".into(), semibold(15.0), Color32::from_rgb(fgc[0], fgc[1], fgc[2]));
+                    let pos = Pos2::new(r.left() + 10.0, r.top() + 5.0);
+                    if pr.outline_px > 0.0 {
+                        let oc = parse_hex(pr.outline_fg);
+                        for (dx, dy) in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0), (-1.0, -1.0), (1.0, 1.0), (-1.0, 1.0), (1.0, -1.0)] {
+                            painter.galley_with_override_text_color(pos + Vec2::new(dx, dy) * 1.5, galley.clone(), Color32::from_rgb(oc[0], oc[1], oc[2]));
+                        }
+                    }
+                    painter.galley(pos, galley, Color32::WHITE);
+                    let label_col = if pr.bg_alpha > 0.5 && (bgc[0] as u32 + bgc[1] as u32 + bgc[2] as u32) > 500 { Color32::from_gray(60) } else { Color32::from_gray(210) };
+                    painter.text(Pos2::new(r.left() + 10.0, r.bottom() - 5.0), Align2::LEFT_BOTTOM, name, ui_font(10.5), label_col);
+                    painter.rect_stroke(r, 0.0, Stroke::new(1.0_f32, if resp.hovered() { p.accent } else { p.border }), egui::StrokeKind::Inside);
+                    if resp.clicked() { s.apply_preset(pr); }
+                    if k % 2 == 1 { ui.end_row(); }
+                }
+            });
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if button(ui, p, Some(Icon::Subtitles), t("sub.test"), 0, 0.0, 28.0).clicked() {
+                    let mut l = sh.live.lock().unwrap();
+                    l.ov_lines[0].push_back(t("sub.sample_src").into());
+                    l.ov_lines[1].push_back(t("sub.sample_tgt").into());
+                    l.ov_partial = ["The second phrase is still".into(), t("sub.sample_partial").into()];
+                    l.ov_last_update = std::time::Instant::now();
+                    s.overlay_enabled = true;
+                }
+                if button(ui, p, Some(Icon::Close), t("sub.clear"), 0, 0.0, 28.0).clicked() { sh.live.lock().unwrap().clear_text(); }
+            });
+            ui.add_space(8.0);
+        }
+        let fonts = self.fonts.clone();
+        if section_header(ui, p, "sub-text", t("sub.text"), true) {
+            ui.add_space(6.0);
+            row(ui, p, t("sub.font"), |ui| {
+                egui::ComboBox::from_id_salt("font").width(ui.available_width() - 4.0).selected_text(&s.overlay_font).show_ui(ui, |ui| {
+                    for f in fonts.iter() { ui.selectable_value(&mut s.overlay_font, f.clone(), f); }
+                });
+            });
+            row(ui, p, t("sub.size"), |ui| ui.add(egui::Slider::new(&mut s.overlay_font_size, 12.0..=96.0).step_by(1.0).suffix(" px")));
+            row(ui, p, "", |ui| ui.checkbox(&mut s.overlay_bold, t("sub.bold")));
+            row(ui, p, t("sub.colour"), |ui| Self::colour(ui, &mut s.overlay_fg));
+            row(ui, p, t("sub.text_alpha"), |ui| ui.add(egui::Slider::new(&mut s.overlay_text_alpha, 0.3..=1.0).show_value(false)));
+            row(ui, p, t("sub.align"), |ui| {
+                let opts = [("left", t("sub.left").to_string()), ("center", t("sub.center").to_string()), ("right", t("sub.right").to_string())];
+                segmented(ui, p, &mut s.overlay_align, &opts, None)
+            });
+            row(ui, p, t("sub.lines"), |ui| ui.add(egui::Slider::new(&mut s.overlay_lines, 1..=8)));
+            row(ui, p, t("sub.spacing"), |ui| ui.add(egui::Slider::new(&mut s.overlay_line_spacing, 0.0..=30.0).suffix(" px")));
+            row(ui, p, "", |ui| ui.checkbox(&mut s.overlay_show_partial, t("sub.partial")));
+            row(ui, p, "", |ui| ui.checkbox(&mut s.overlay_partial_dim, t("sub.partial_dim")));
+            ui.add_space(8.0);
+        }
+        if section_header(ui, p, "sub-fx", t("sub.effects"), true) {
+            ui.add_space(6.0);
+            row(ui, p, t("sub.outline"), |ui| ui.add(egui::Slider::new(&mut s.overlay_outline_px, 0.0..=6.0).step_by(0.5).suffix(" px")));
+            row(ui, p, t("sub.outline_colour"), |ui| Self::colour(ui, &mut s.overlay_outline_fg));
+            row(ui, p, "", |ui| ui.checkbox(&mut s.overlay_shadow, t("sub.shadow")));
+            row(ui, p, t("sub.bg"), |ui| Self::colour(ui, &mut s.overlay_bg));
+            row(ui, p, t("sub.bg_alpha"), |ui| ui.add(egui::Slider::new(&mut s.overlay_bg_alpha, 0.0..=1.0).show_value(false)));
+            row(ui, p, t("sub.padding"), |ui| ui.add(egui::Slider::new(&mut s.overlay_padding, 0.0..=60.0).suffix(" px")));
+            ui.add_space(8.0);
+        }
+        if section_header(ui, p, "sub-src", t("sub.source"), false) {
+            ui.add_space(6.0);
+            row(ui, p, "", |ui| ui.checkbox(&mut s.overlay_show_source, t("sub.show_source")));
+            row(ui, p, t("sub.position"), |ui| {
+                let opts = [("above", t("sub.above").to_string()), ("below", t("sub.below").to_string())];
+                segmented(ui, p, &mut s.overlay_source_pos, &opts, None)
+            });
+            row(ui, p, t("sub.source_colour"), |ui| Self::colour(ui, &mut s.overlay_source_fg));
+            row(ui, p, t("sub.source_scale"), |ui| ui.add(egui::Slider::new(&mut s.overlay_source_scale, 0.4..=1.0).show_value(false)));
+            ui.add_space(8.0);
+        }
+        if section_header(ui, p, "sub-win", t("sub.window"), false) {
+            ui.add_space(6.0);
+            row(ui, p, t("sub.width"), |ui| ui.add(egui::Slider::new(&mut s.overlay_width, 400.0..=3000.0).step_by(10.0).suffix(" px")));
+            row(ui, p, t("sub.position"), |ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                for (k, w) in [("sub.bottom", 0u8), ("sub.top", 1), ("sub.middle", 2)] {
+                    if button(ui, p, None, t(k), 0, 0.0, 26.0).clicked() { overlay::place_preset(&mut s, monitor, w); }
+                }
+            });
+            row(ui, p, t("sub.clear_after"), |ui| ui.add(egui::Slider::new(&mut s.overlay_clear_after_s, 0.0..=60.0).suffix(" s")));
+            row(ui, p, t("sub.line_timeout"), |ui| ui.add(egui::Slider::new(&mut s.line_timeout_s, 0.5..=10.0).step_by(0.1).suffix(" s")));
+            row(ui, p, "", |ui| ui.checkbox(&mut s.overlay_click_through, t("sub.click_through")));
+            hint(ui, p, t("sub.mouse_hint"));
+            ui.add_space(8.0);
+        }
+        if section_header(ui, p, "sub-panel", t("sub.panel"), false) {
+            ui.add_space(6.0);
+            row(ui, p, "", |ui| ui.checkbox(&mut s.floating_enabled, t("sub.panel_show")));
+            row(ui, p, "", |ui| ui.checkbox(&mut s.floating_show_rotation, t("sub.panel_rot")));
+            row(ui, p, "", |ui| ui.checkbox(&mut s.floating_show_cost, t("sub.panel_cost")));
+            row(ui, p, "", |ui| ui.checkbox(&mut s.floating_show_elapsed, t("sub.panel_time")));
+            ui.add_space(8.0);
+        }
+        *self.sh.settings.lock().unwrap() = s;
+    }
+
+    // ---------------------------------------------------------------- сесії
+    fn page_session(&mut self, ui: &mut egui::Ui, p: &Pal) {
+        let mut s = self.sh.settings.lock().unwrap().clone();
+        if section_header(ui, p, "ses-long", t("ses.long"), true) {
+            ui.add_space(6.0);
+            row(ui, p, t("ses.strategy"), |ui| {
+                let o = [("overlap", "Overlap".to_string()), ("resume", "Resume".to_string())];
+                segmented(ui, p, &mut s.session_strategy, &o, None)
+            });
+            hint(ui, p, if s.session_strategy == "overlap" { t("ses.overlap") } else { t("ses.resume") });
+            row(ui, p, "", |ui| ui.checkbox(&mut s.use_compression, t("ses.compression")));
+            row(ui, p, t("ses.soft"), |ui| ui.add(egui::Slider::new(&mut s.rotate_soft_min, 1.0..=14.0).step_by(0.1).suffix(" min")));
+            row(ui, p, t("ses.hard"), |ui| ui.add(egui::Slider::new(&mut s.rotate_hard_min, 1.0..=14.5).step_by(0.1).suffix(" min")));
+            row(ui, p, t("ses.drain"), |ui| ui.add(egui::Slider::new(&mut s.overlap_drain_s, 0.5..=10.0).step_by(0.5).suffix(" s")));
+            row(ui, p, t("ses.silence"), |ui| ui.add(egui::Slider::new(&mut s.silence_db, -80.0..=-10.0).suffix(" dB")));
+            ui.add_space(8.0);
+        }
+        if section_header(ui, p, "ses-price", t("ses.prices"), true) {
+            ui.add_space(6.0);
+            row(ui, p, t("ses.tps"), |ui| ui.add(egui::DragValue::new(&mut s.audio_tokens_per_sec).range(1.0..=100.0)));
+            row(ui, p, t("ses.price_in"), |ui| ui.add(egui::DragValue::new(&mut s.price_in_per_m).range(0.0..=100.0).speed(0.05).prefix("USD ")));
+            row(ui, p, t("ses.price_out"), |ui| ui.add(egui::DragValue::new(&mut s.price_out_per_m).range(0.0..=200.0).speed(0.1).prefix("USD ")));
+            let per_hour = 3600.0 * s.audio_tokens_per_sec * (s.price_in_per_m + s.price_out_per_m) / 1e6;
+            hint(ui, p, &tf("ses.per_hour", &[&format!("{per_hour:.2}")]));
+            ui.add_space(8.0);
+        }
+        *self.sh.settings.lock().unwrap() = s;
+    }
+
+    // ---------------------------------------------------------------- діалог
+    fn page_dialogue(&mut self, ui: &mut egui::Ui, p: &Pal) {
+        let mut s = self.sh.settings.lock().unwrap().clone();
+        if section_header(ui, p, "dlg-save", t("nav.dialogue"), true) {
+            ui.add_space(6.0);
+            row(ui, p, t("dlg.folder_label"), |ui| {
+                ui.add(egui::TextEdit::singleline(&mut s.output_dir).desired_width(ui.available_width() - 90.0));
+                if button(ui, p, None, t("btn.choose"), 0, 0.0, 26.0).clicked() {
+                    if let Some(f) = rfd::FileDialog::new().pick_folder() { s.output_dir = f.display().to_string(); }
+                }
+            });
+            hint(ui, p, t("dlg.desc"));
+            ui.add_space(6.0);
+            let mut f: Vec<String> = s.export_formats.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect();
+            for (code, label) in [("html", t("dlg.fmt_html")), ("md", "Markdown"), ("srt", "SRT"), ("csv", "CSV (Excel)")] {
+                row(ui, p, if code == "html" { t("dlg.auto_formats") } else { "" }, |ui| {
+                    let mut on = f.iter().any(|x| x == code);
+                    if ui.checkbox(&mut on, label).changed() {
+                        if on { f.push(code.into()) } else { f.retain(|x| x != code) }
+                    }
+                });
+            }
+            s.export_formats = f.join(",");
+            ui.add_space(8.0);
+        }
+        if section_header(ui, p, "dlg-rec", t("dlg.rec"), true) {
+            ui.add_space(6.0);
+            row(ui, p, "", |ui| ui.checkbox(&mut s.record_output_wav, t("dlg.rec_out")));
+            row(ui, p, "", |ui| ui.checkbox(&mut s.record_input_wav, t("dlg.rec_in")));
+            ui.add_space(8.0);
+        }
+        *self.sh.settings.lock().unwrap() = s;
+        if section_header(ui, p, "dlg-actions", t("dlg.actions"), true) {
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                if button(ui, p, Some(Icon::Plus), t("dlg.new"), 0, 0.0, 28.0).clicked() { self.new_dialogue(); }
+                if button(ui, p, Some(Icon::Export), t("dlg.save_as"), 0, 0.0, 28.0).clicked() { self.save_dialogue_as(); }
+                if button(ui, p, Some(Icon::External), t("dlg.open_html"), 0, 0.0, 28.0).clicked() { self.open_html(); }
+            });
+        }
+    }
+
+    // ---------------------------------------------------------------- журнал
+    fn page_log(&mut self, ui: &mut egui::Ui, p: &Pal) {
+        ui.add_space(8.0);
+        ui.horizontal_wrapped(|ui| {
+            if button(ui, p, Some(Icon::Export), t("log.report"), 1, 0.0, 28.0).clicked() { self.make_report(ui.ctx()); }
+            if button(ui, p, Some(Icon::Folder), t("log.open_folder"), 0, 0.0, 28.0).clicked() { let _ = open::that(logging::logs_dir()); }
+            if button(ui, p, None, t("log.copy"), 0, 0.0, 28.0).clicked() {
+                let txt: Vec<String> = self.sh.live.lock().unwrap().logs.iter().cloned().collect();
+                ui.ctx().copy_text(txt.join("\n"));
+                self.sh.status(t("log.copied").into(), Level::Ok);
+            }
+            if button(ui, p, None, t("log.diag"), 0, 0.0, 28.0).clicked() {
+                let mut l = self.sh.live.lock().unwrap();
+                for line in logging::environment_report() { l.log(line); }
+            }
+        });
+        {
+            let mut s = self.sh.settings.lock().unwrap();
+            if ui.checkbox(&mut s.verbose_log, t("log.verbose")).changed() { logging::set_verbose(s.verbose_log); }
+        }
+        ui.add_space(8.0);
+        hrule(ui, p);
+        let logs: Vec<String> = self.sh.live.lock().unwrap().logs.iter().cloned().collect();
+        ui.add_space(6.0);
+        for l in logs.iter().rev().take(400).rev() {
+            ui.add(egui::Label::new(RichText::new(l).font(mono(11.5)).color(p.text2)).wrap());
+        }
+    }
+
+    // ---------------------------------------------------------------- дії з діалогом
+    fn new_dialogue(&mut self) {
+        if self.sh.is_running() {
+            self.sh.status(t("dlg.stop_first").into(), Level::Warn);
+            return;
+        }
+        let (formats, root) = {
+            let s = self.sh.settings.lock().unwrap();
+            (s.export_formats.clone(), s.output_dir.clone())
+        };
+        {
+            let mut d = self.sh.dialogue.lock().unwrap();
+            d.export_all(&formats);
+            *d = crate::transcript::DialogueStore::new(root);
+        }
+        self.sh.live.lock().unwrap().clear_text();
+        self.sh.status(t("dlg.new_done").into(), Level::Ok);
+    }
+
+    fn save_dialogue_as(&mut self) {
+        let (empty, name) = {
+            let d = self.sh.dialogue.lock().unwrap();
+            (d.is_empty(), d.folder.as_ref().and_then(|f| f.file_name()).map(|x| x.to_string_lossy().to_string()).unwrap_or("dialogue".into()))
+        };
+        if empty {
+            self.sh.status(t("dlg.empty").into(), Level::Warn);
+            return;
+        }
+        if let Some(f) = rfd::FileDialog::new().set_file_name(format!("{name}.html"))
+            .add_filter("HTML", &["html"]).add_filter("Markdown", &["md"]).add_filter("Text", &["txt"])
+            .add_filter("CSV", &["csv"]).add_filter("SRT", &["srt"]).save_file() {
+            let r = self.sh.dialogue.lock().unwrap().export(&f);
+            match r {
+                Ok(path) => self.sh.status(tf("dlg.saved_to", &[&path.display()]), Level::Ok),
+                Err(e) => self.sh.status(e.to_string(), Level::Error),
+            }
+        }
+    }
+
+    fn open_html(&mut self) {
+        let r = {
+            let d = self.sh.dialogue.lock().unwrap();
+            if d.is_empty() { None } else { d.folder.clone().map(|f| d.export(&f.join("dialogue.html"))) }
+        };
+        match r {
+            Some(Ok(path)) => { let _ = open::that(path); }
+            Some(Err(e)) => self.sh.status(e.to_string(), Level::Error),
+            None => self.sh.status(t("dlg.empty").into(), Level::Warn),
+        }
+    }
+
+    fn make_report(&mut self, ctx: &egui::Context) {
+        self.save();
+        let s = self.sh.settings.lock().unwrap().clone();
+        let keys = format!("gemini_api_key: {}, vertex_api_key: {}",
+            if self.sh.secrets.get(GEMINI_KEY).is_empty() { "NOT set" } else { "set" },
+            if self.sh.secrets.get(VERTEX_KEY).is_empty() { "NOT set" } else { "set" });
+        let win: Vec<String> = self.sh.live.lock().unwrap().logs.iter().rev().take(200).rev().cloned().collect();
+        let text = logging::redact(&format!(
+            "=== {APP_NAME} {APP_VERSION} report, {} ===\n\n--- Environment ---\n{}\n\n--- Keys ---\n{keys}\n\n--- Settings ---\n{}\n\n--- Window log ---\n{}\n\n--- Log file {} (last 500 lines) ---\n{}",
+            chrono::Local::now().format("%d.%m.%Y %H:%M:%S"), logging::environment_report().join("\n"),
+            serde_json::to_string_pretty(&s).unwrap_or_default(), win.join("\n"), logging::log_file().display(), logging::tail(500)));
+        let path = logging::logs_dir().join(format!("report_{}.txt", chrono::Local::now().format("%Y-%m-%d_%H-%M-%S")));
+        let _ = std::fs::write(&path, &text);
+        ctx.copy_text(text);
+        self.sh.status(tf("log.report_done", &[&path.display()]), Level::Ok);
+        let _ = open::that(logging::logs_dir());
+    }
+}
+
+fn test_tone(sh: &Arc<Shared>, device: String) {
+    let sh = sh.clone();
+    std::thread::spawn(move || match audio::play_test_tone(if device == DEV_SAME || device == DEV_NONE { String::new() } else { device }) {
+        Ok(name) => sh.status(tf("aud.tone_ok", &[&name]), Level::Ok),
+        Err(e) => sh.status(e, Level::Error),
+    });
+}
+
+fn test_connection(sh: &Arc<Shared>, s: Settings) {
+    sh.status(t("conn.testing").into(), Level::Info);
+    let sh = sh.clone();
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build();
+        let secrets = sh.secrets.clone();
+        let s2 = s.clone();
+        let ep: gemini::EndpointFn = Arc::new(move || gemini::build_endpoint(&s2, &secrets));
+        let res = match rt {
+            Ok(rt) => rt.block_on(gemini::test_connection(s, ep)),
+            Err(e) => Err(e.to_string()),
+        };
+        match res {
+            Ok(m) => sh.status(tf("conn.test_ok", &[&m]), Level::Ok),
+            Err(e) => {
+                log::error!("Перевірка з'єднання: {e}");
+                sh.status(tf("conn.test_fail", &[&e.chars().take(300).collect::<String>()]), Level::Error)
+            }
+        }
+    });
+}
+
+fn gcloud_login(sh: &Arc<Shared>, project: &str) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let found = std::process::Command::new("cmd").args(["/C", "where", "gcloud"]).creation_flags(0x08000000)
+            .output().map(|o| o.status.success()).unwrap_or(false);
+        if !found {
+            sh.status(t("conn.no_gcloud").into(), Level::Warn);
+            let _ = open::that("https://cloud.google.com/sdk/docs/install");
+            return;
+        }
+        let mut cmd = "gcloud auth application-default login".to_string();
+        if !project.trim().is_empty() {
+            cmd += &format!(" && gcloud auth application-default set-quota-project {}", project.trim());
+        }
+        let _ = std::process::Command::new("cmd").args(["/C", "start", "gcloud", "cmd", "/K", &cmd]).spawn();
+        sh.status(t("conn.gcloud_started").into(), Level::Ok);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = project;
+        match std::process::Command::new("gcloud").args(["auth", "application-default", "login"]).spawn() {
+            Ok(_) => sh.status(t("conn.gcloud_started").into(), Level::Ok),
+            Err(_) => {
+                sh.status(t("conn.no_gcloud").into(), Level::Warn);
+                let _ = open::that("https://cloud.google.com/sdk/docs/install");
+            }
+        }
+    }
+}
+
+impl eframe::App for App {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let (dark, overlay_on, panel_on, lang) = {
+            let s = self.sh.settings.lock().unwrap();
+            (s.dark_theme, s.overlay_enabled, s.floating_enabled, s.ui_lang.clone())
+        };
+        set_lang(i18n::lang_from_code(&lang));
+        let p = Pal::new(dark);
+        self.apply_theme(ctx, &p);
+        self.hotkeys(ctx);
+        egui::TopBottomPanel::top("toolbar").exact_height(54.0)
+            .frame(egui::Frame::new().fill(p.panel).inner_margin(Margin::symmetric(12, 0)))
+            .show(ctx, |ui| self.toolbar(ui, &p));
+        egui::TopBottomPanel::bottom("status").exact_height(26.0)
+            .frame(egui::Frame::new().fill(p.panel).inner_margin(Margin::symmetric(10, 0)))
+            .show(ctx, |ui| self.status_bar(ui, &p));
+        egui::SidePanel::right("rail").exact_width(44.0).resizable(false)
+            .frame(egui::Frame::new().fill(p.panel))
+            .show(ctx, |ui| self.rail(ui, &p));
+        if let Some(page) = self.insp {
+            egui::SidePanel::right("inspector").default_width(420.0).width_range(360.0..=680.0).resizable(true)
+                .frame(egui::Frame::new().fill(p.panel))
+                .show(ctx, |ui| self.inspector(ui, &p, page));
+        }
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(p.app))
+            .show(ctx, |ui| self.transcript(ui, &p));
+        if overlay_on {
+            overlay::show_overlay(ctx, self.sh.clone(), self.fonts.clone());
+        }
+        if panel_on {
+            overlay::show_panel(ctx, self.sh.clone());
+        }
+        if self.sh.is_running() {
+            ctx.request_repaint_after(Duration::from_millis(250));
+        }
+    }
+
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        [0.0, 0.0, 0.0, 0.0]
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.sh.stop();
+        let t0 = std::time::Instant::now();
+        while self.sh.is_running() && t0.elapsed() < Duration::from_secs(6) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let formats = self.sh.settings.lock().unwrap().export_formats.clone();
+        self.sh.dialogue.lock().unwrap().export_all(&formats);
+        self.save();
+        log::info!("Вихід");
+    }
+}

@@ -1,0 +1,568 @@
+//! Звук: пристрої (cpal/WASAPI), захоплення мікрофона чи системного звуку (loopback), файл, ресемплінг,
+//! відтворення з контролем відставання, WAV-запис.
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use cpal::{FromSample, SizedSample};
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+pub const ENGINE_RATE: u32 = 16_000;
+pub const CHUNK_SAMPLES: usize = 1_600; // 100 мс
+
+pub struct AudioChunk {
+    pub pcm: Vec<u8>, // PCM16 LE mono 16 кГц
+    pub level_db: f32,
+    pub t: Instant,
+}
+
+pub type ChunkSink = Arc<dyn Fn(AudioChunk) + Send + Sync + 'static>;
+
+// ------------------------------------------------------------------ утиліти
+pub fn rms_db(x: &[f32]) -> f32 {
+    if x.is_empty() {
+        return -120.0;
+    }
+    let s: f64 = x.iter().map(|v| (*v as f64) * (*v as f64)).sum::<f64>() / x.len() as f64;
+    (20.0 * s.sqrt().max(1e-6).log10()) as f32
+}
+
+pub fn f32_to_pcm16(x: &[f32]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(x.len() * 2);
+    for v in x {
+        let s = (v.clamp(-1.0, 1.0) * 32767.0) as i16;
+        out.extend_from_slice(&s.to_le_bytes());
+    }
+    out
+}
+
+pub fn pcm16_to_f32(b: &[u8]) -> Vec<f32> {
+    b.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]]) as f32 / 32768.0).collect()
+}
+
+#[derive(Clone, Copy)]
+struct Biquad {
+    b0: f32, b1: f32, b2: f32, a1: f32, a2: f32,
+    z1: f32, z2: f32,
+}
+
+impl Biquad {
+    fn lowpass(rate: f32, cutoff: f32) -> Self {
+        let w0 = 2.0 * std::f32::consts::PI * cutoff / rate;
+        let q = std::f32::consts::FRAC_1_SQRT_2;
+        let alpha = w0.sin() / (2.0 * q);
+        let cos = w0.cos();
+        let a0 = 1.0 + alpha;
+        Self {
+            b0: (1.0 - cos) / 2.0 / a0, b1: (1.0 - cos) / a0, b2: (1.0 - cos) / 2.0 / a0,
+            a1: -2.0 * cos / a0, a2: (1.0 - alpha) / a0, z1: 0.0, z2: 0.0,
+        }
+    }
+    #[inline]
+    fn run(&mut self, x: f32) -> f32 {
+        let y = self.b0 * x + self.z1;
+        self.z1 = self.b1 * x - self.a1 * y + self.z2;
+        self.z2 = self.b2 * x - self.a2 * y;
+        y
+    }
+}
+
+/// Потоковий ресемплер: фільтр низьких частот (при зниженні частоти) + кубічна інтерполяція Catmull–Rom.
+pub struct Resampler {
+    pub in_rate: u32,
+    pub out_rate: u32,
+    step: f64,
+    pos: f64,
+    buf: Vec<f32>,
+    lp: Vec<Biquad>,
+}
+
+impl Resampler {
+    pub fn new(in_rate: u32, out_rate: u32) -> Self {
+        let lp = if out_rate < in_rate {
+            let c = out_rate as f32 * 0.45;
+            vec![Biquad::lowpass(in_rate as f32, c), Biquad::lowpass(in_rate as f32, c)]
+        } else {
+            vec![]
+        };
+        Self { in_rate, out_rate, step: in_rate as f64 / out_rate as f64, pos: 1.0, buf: vec![0.0], lp }
+    }
+
+    pub fn process(&mut self, input: &[f32]) -> Vec<f32> {
+        if self.in_rate == self.out_rate {
+            return input.to_vec();
+        }
+        for &x in input {
+            let mut v = x;
+            for f in self.lp.iter_mut() {
+                v = f.run(v);
+            }
+            self.buf.push(v);
+        }
+        let mut out = Vec::with_capacity((input.len() as f64 / self.step) as usize + 2);
+        let n = self.buf.len() as f64;
+        while self.pos + 2.0 < n {
+            let i = self.pos.floor() as usize;
+            let t = (self.pos - i as f64) as f32;
+            let (p0, p1, p2, p3) = (self.buf[i - 1], self.buf[i], self.buf[i + 1], self.buf[i + 2]);
+            let y = p1 + 0.5 * t * (p2 - p0 + t * (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3 + t * (3.0 * (p1 - p2) + p3 - p0)));
+            out.push(y);
+            self.pos += self.step;
+        }
+        let drop = (self.pos.floor() as usize).saturating_sub(1).min(self.buf.len());
+        self.buf.drain(..drop);
+        self.pos -= drop as f64;
+        out
+    }
+}
+
+/// Мікшування каналів, підсилення, ресемплінг до 16 кГц і нарізка на 100-мс шматки.
+pub struct InputProcessor {
+    channels: usize,
+    channel_mode: String,
+    gain: f32,
+    resampler: Resampler,
+    pending: Vec<f32>,
+    sink: ChunkSink,
+}
+
+impl InputProcessor {
+    pub fn new(rate: u32, channels: usize, channel_mode: &str, gain_db: f32, sink: ChunkSink) -> Self {
+        Self {
+            channels: channels.max(1),
+            channel_mode: channel_mode.to_string(),
+            gain: 10f32.powf(gain_db / 20.0),
+            resampler: Resampler::new(rate, ENGINE_RATE),
+            pending: Vec::with_capacity(CHUNK_SAMPLES * 2),
+            sink,
+        }
+    }
+
+    pub fn push_interleaved(&mut self, data: &[f32]) {
+        let ch = self.channels;
+        let mono: Vec<f32> = if ch == 1 {
+            data.iter().map(|v| v * self.gain).collect()
+        } else {
+            data.chunks(ch).map(|f| {
+                let v = match self.channel_mode.as_str() {
+                    "left" => f[0],
+                    "right" => f[1.min(f.len() - 1)],
+                    _ => f.iter().sum::<f32>() / f.len() as f32,
+                };
+                v * self.gain
+            }).collect()
+        };
+        let y = self.resampler.process(&mono);
+        self.pending.extend_from_slice(&y);
+        while self.pending.len() >= CHUNK_SAMPLES {
+            let chunk: Vec<f32> = self.pending.drain(..CHUNK_SAMPLES).collect();
+            let level = rms_db(&chunk);
+            (self.sink)(AudioChunk { pcm: f32_to_pcm16(&chunk), level_db: level, t: Instant::now() });
+        }
+    }
+}
+
+// ------------------------------------------------------------------ пристрої
+pub fn list_input_devices() -> Vec<String> {
+    let host = cpal::default_host();
+    let mut v: Vec<String> = host.input_devices().map(|it| it.filter_map(|d| d.name().ok()).collect()).unwrap_or_default();
+    v.dedup();
+    v
+}
+
+pub fn list_output_devices() -> Vec<String> {
+    let host = cpal::default_host();
+    let mut v: Vec<String> = host.output_devices().map(|it| it.filter_map(|d| d.name().ok()).collect()).unwrap_or_default();
+    v.dedup();
+    v
+}
+
+fn find_device(name: &str, output: bool) -> Result<cpal::Device, String> {
+    let host = cpal::default_host();
+    if name.is_empty() {
+        return if output { host.default_output_device() } else { host.default_input_device() }
+            .ok_or_else(|| "немає пристрою за замовчуванням".to_string());
+    }
+    let devs: Vec<cpal::Device> = if output {
+        host.output_devices().map(|i| i.collect()).unwrap_or_default()
+    } else {
+        host.input_devices().map(|i| i.collect()).unwrap_or_default()
+    };
+    if let Some(d) = devs.iter().find(|d| d.name().map(|n| n == name).unwrap_or(false)) {
+        return Ok(d.clone());
+    }
+    let low = name.to_lowercase();
+    devs.into_iter()
+        .find(|d| d.name().map(|n| n.to_lowercase().contains(&low)).unwrap_or(false))
+        .ok_or_else(|| format!("пристрій не знайдено: {name}"))
+}
+
+fn err_fn(e: cpal::StreamError) {
+    log::warn!("Помилка аудіопотоку: {e}");
+}
+
+fn build_input<T>(dev: &cpal::Device, cfg: &cpal::StreamConfig, mut proc_: InputProcessor) -> Result<cpal::Stream, String>
+where
+    T: SizedSample,
+    f32: FromSample<T>,
+{
+    let mut tmp: Vec<f32> = Vec::new();
+    dev.build_input_stream(
+        cfg,
+        move |data: &[T], _: &cpal::InputCallbackInfo| {
+            tmp.clear();
+            tmp.extend(data.iter().map(|s| s.to_sample::<f32>()));
+            proc_.push_interleaved(&tmp);
+        },
+        err_fn,
+        None,
+    ).map_err(|e| e.to_string())
+}
+
+/// Захоплення з пристрою запису. loopback=true: запис того, що грає на пристрої виводу (WASAPI loopback).
+pub fn start_input(name: &str, loopback: bool, channel_mode: &str, gain_db: f32, sink: ChunkSink)
+    -> Result<(cpal::Stream, String), String> {
+    let dev = find_device(name, loopback)?;
+    let dname = dev.name().unwrap_or_default();
+    let sc = if loopback { dev.default_output_config() } else { dev.default_input_config() }.map_err(|e| e.to_string())?;
+    let cfg: cpal::StreamConfig = sc.config();
+    let proc_ = InputProcessor::new(cfg.sample_rate.0, cfg.channels as usize, channel_mode, gain_db, sink);
+    let stream = match sc.sample_format() {
+        cpal::SampleFormat::F32 => build_input::<f32>(&dev, &cfg, proc_),
+        cpal::SampleFormat::I16 => build_input::<i16>(&dev, &cfg, proc_),
+        cpal::SampleFormat::U16 => build_input::<u16>(&dev, &cfg, proc_),
+        cpal::SampleFormat::I32 => build_input::<i32>(&dev, &cfg, proc_),
+        cpal::SampleFormat::I8 => build_input::<i8>(&dev, &cfg, proc_),
+        cpal::SampleFormat::U8 => build_input::<u8>(&dev, &cfg, proc_),
+        cpal::SampleFormat::F64 => build_input::<f64>(&dev, &cfg, proc_),
+        other => Err(format!("непідтримуваний формат {other:?}")),
+    }?;
+    stream.play().map_err(|e| e.to_string())?;
+    log::info!("Вхід: {dname} ({} Гц, {} кан., {:?}, loopback={loopback})", cfg.sample_rate.0, cfg.channels, sc.sample_format());
+    Ok((stream, dname))
+}
+
+// ------------------------------------------------------------------ відтворення
+pub struct PlayerShared {
+    q: Mutex<VecDeque<f32>>,
+    resamplers: Mutex<Vec<(u32, Resampler)>>,
+    volume: AtomicU32,
+    level: AtomicU32,
+    pub rate: u32,
+    pub max_backlog_s: f32,
+    dropped_ms: AtomicU64,
+    pub device_name: String,
+    pub name: String,
+}
+
+/// Дескриптор програвача (Send). Сам потік cpal живе в потоці, що його створив.
+#[derive(Clone)]
+pub struct Player(pub Arc<PlayerShared>);
+
+impl Player {
+    pub fn set_volume(&self, v: f32) {
+        self.0.volume.store(v.to_bits(), Ordering::Relaxed);
+    }
+    pub fn level_db(&self) -> f32 {
+        f32::from_bits(self.0.level.load(Ordering::Relaxed))
+    }
+    pub fn backlog_s(&self) -> f32 {
+        self.0.q.lock().unwrap().len() as f32 / self.0.rate as f32
+    }
+    pub fn clear(&self) {
+        self.0.q.lock().unwrap().clear();
+    }
+    /// Повертає скільки секунд відкинуто для наздоганяння (якщо було).
+    pub fn feed_f32(&self, x: &[f32], rate: u32) -> Option<f32> {
+        let y = {
+            let mut rs = self.0.resamplers.lock().unwrap();
+            let idx = match rs.iter().position(|(r, _)| *r == rate) {
+                Some(i) => i,
+                None => {
+                    rs.push((rate, Resampler::new(rate, self.0.rate)));
+                    rs.len() - 1
+                }
+            };
+            rs[idx].1.process(x)
+        };
+        let mut q = self.0.q.lock().unwrap();
+        q.extend(y);
+        let limit = (self.0.max_backlog_s * self.0.rate as f32) as usize;
+        if limit > 0 && q.len() > limit {
+            let drop = q.len() - limit / 2;
+            q.drain(..drop);
+            let s = drop as f32 / self.0.rate as f32;
+            self.0.dropped_ms.fetch_add((s * 1000.0) as u64, Ordering::Relaxed);
+            return Some(s);
+        }
+        None
+    }
+    pub fn feed_pcm16(&self, b: &[u8], rate: u32) -> Option<f32> {
+        self.feed_f32(&pcm16_to_f32(b), rate)
+    }
+}
+
+fn build_output<T>(dev: &cpal::Device, cfg: &cpal::StreamConfig, sh: Arc<PlayerShared>) -> Result<cpal::Stream, String>
+where
+    T: SizedSample + FromSample<f32>,
+{
+    let ch = cfg.channels as usize;
+    dev.build_output_stream(
+        cfg,
+        move |out: &mut [T], _: &cpal::OutputCallbackInfo| {
+            let vol = f32::from_bits(sh.volume.load(Ordering::Relaxed));
+            let frames = out.len() / ch;
+            let mut sum = 0.0f64;
+            let mut got = 0usize;
+            {
+                let mut q = sh.q.lock().unwrap();
+                for f in 0..frames {
+                    let v = match q.pop_front() {
+                        Some(s) => {
+                            got += 1;
+                            s * vol
+                        }
+                        None => 0.0,
+                    };
+                    sum += (v * v) as f64;
+                    for c in 0..ch {
+                        out[f * ch + c] = T::from_sample(v);
+                    }
+                }
+            }
+            let db = if got == 0 { -120.0 } else { (10.0 * (sum / frames.max(1) as f64).max(1e-12).log10()) as f32 };
+            sh.level.store(db.to_bits(), Ordering::Relaxed);
+        },
+        err_fn,
+        None,
+    ).map_err(|e| e.to_string())
+}
+
+pub fn start_player(device: &str, volume: f32, max_backlog_s: f32, name: &str) -> Result<(cpal::Stream, Player), String> {
+    let dev = find_device(device, true)?;
+    let dname = dev.name().unwrap_or_default();
+    let sc = dev.default_output_config().map_err(|e| e.to_string())?;
+    let cfg: cpal::StreamConfig = sc.config();
+    let sh = Arc::new(PlayerShared {
+        q: Mutex::new(VecDeque::new()),
+        resamplers: Mutex::new(Vec::new()),
+        volume: AtomicU32::new(volume.to_bits()),
+        level: AtomicU32::new((-120.0f32).to_bits()),
+        rate: cfg.sample_rate.0,
+        max_backlog_s,
+        dropped_ms: AtomicU64::new(0),
+        device_name: dname.clone(),
+        name: name.to_string(),
+    });
+    let stream = match sc.sample_format() {
+        cpal::SampleFormat::F32 => build_output::<f32>(&dev, &cfg, sh.clone()),
+        cpal::SampleFormat::I16 => build_output::<i16>(&dev, &cfg, sh.clone()),
+        cpal::SampleFormat::U16 => build_output::<u16>(&dev, &cfg, sh.clone()),
+        cpal::SampleFormat::I32 => build_output::<i32>(&dev, &cfg, sh.clone()),
+        cpal::SampleFormat::F64 => build_output::<f64>(&dev, &cfg, sh.clone()),
+        other => Err(format!("непідтримуваний формат {other:?}")),
+    }?;
+    stream.play().map_err(|e| e.to_string())?;
+    log::info!("Вихід «{name}»: {dname} ({} Гц, {} кан.)", cfg.sample_rate.0, cfg.channels);
+    Ok((stream, Player(sh)))
+}
+
+/// Тестовий сигнал 660 Гц, 1 с (у власному потоці).
+pub fn play_test_tone(device: String) -> Result<String, String> {
+    let (stream, p) = start_player(&device, 0.5, 0.0, "test")?;
+    let tone: Vec<f32> = (0..24000).map(|i| {
+        let t = i as f32 / 24000.0;
+        0.3 * (2.0 * std::f32::consts::PI * 660.0 * t).sin() * ((1.0 - t) * 10.0).min(1.0)
+    }).collect();
+    p.feed_f32(&tone, 24000);
+    std::thread::sleep(Duration::from_millis(1300));
+    drop(stream);
+    Ok(p.0.device_name.clone())
+}
+
+// ------------------------------------------------------------------ файл як джерело
+pub struct FileInput {
+    pub stop: Arc<AtomicBool>,
+    pub finished: Arc<AtomicBool>,
+    pub error: Arc<Mutex<Option<String>>>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl FileInput {
+    pub fn start(path: String, looped: bool, channel_mode: String, gain_db: f32, sink: ChunkSink,
+                 source_player: Option<Player>) -> Result<Self, String> {
+        if !std::path::Path::new(&path).exists() {
+            return Err(crate::i18n::t("err.no_file").into());
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        let finished = Arc::new(AtomicBool::new(false));
+        let error = Arc::new(Mutex::new(None));
+        let (s2, f2, e2) = (stop.clone(), finished.clone(), error.clone());
+        let handle = std::thread::Builder::new().name("file-input".into()).spawn(move || {
+            let mut proc_opt: Option<InputProcessor> = None;
+            let res = decode_loop(&path, looped, &s2, &mut |data: &[f32], rate: u32, ch: usize| {
+                if proc_opt.as_ref().map(|p| p.channels != ch || p.resampler.in_rate != rate).unwrap_or(true) {
+                    proc_opt = Some(InputProcessor::new(rate, ch, &channel_mode, gain_db, sink.clone()));
+                }
+                proc_opt.as_mut().unwrap().push_interleaved(data);
+                if let Some(p) = &source_player {
+                    let mono: Vec<f32> = data.chunks(ch).map(|f| f.iter().sum::<f32>() / ch as f32).collect();
+                    p.feed_f32(&mono, rate);
+                }
+            });
+            if let Err(e) = res {
+                *e2.lock().unwrap() = Some(e);
+            }
+            // хвіст тиші, щоб модель доперекладала
+            if let Some(p) = proc_opt.as_mut() {
+                let silence = vec![0.0f32; (p.resampler.in_rate / 10) as usize * p.channels];
+                for _ in 0..30 {
+                    if s2.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    p.push_interleaved(&silence);
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            }
+            f2.store(true, Ordering::Relaxed);
+        }).map_err(|e| e.to_string())?;
+        Ok(Self { stop, finished, error, handle: Some(handle) })
+    }
+}
+
+impl Drop for FileInput {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+fn decode_loop(path: &str, looped: bool, stop: &AtomicBool, cb: &mut dyn FnMut(&[f32], u32, usize)) -> Result<(), String> {
+    use symphonia::core::audio::SampleBuffer;
+    use symphonia::core::codecs::DecoderOptions;
+    use symphonia::core::formats::FormatOptions;
+    use symphonia::core::io::MediaSourceStream;
+    use symphonia::core::meta::MetadataOptions;
+    use symphonia::core::probe::Hint;
+    loop {
+        let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+        let mss = MediaSourceStream::new(Box::new(file), Default::default());
+        let mut hint = Hint::new();
+        if let Some(ext) = std::path::Path::new(path).extension().and_then(|e| e.to_str()) {
+            hint.with_extension(ext);
+        }
+        let probed = symphonia::default::get_probe()
+            .format(&hint, mss, &FormatOptions::default(), &MetadataOptions::default())
+            .map_err(|e| format!("формат файлу: {e}"))?;
+        let mut format = probed.format;
+        let track = format.default_track().ok_or("немає аудіодоріжки")?.clone();
+        let mut dec = symphonia::default::get_codecs()
+            .make(&track.codec_params, &DecoderOptions::default())
+            .map_err(|e| format!("кодек: {e}"))?;
+        let t0 = Instant::now();
+        let mut sent_frames: u64 = 0;
+        let mut rate = track.codec_params.sample_rate.unwrap_or(44100);
+        loop {
+            if stop.load(Ordering::Relaxed) {
+                return Ok(());
+            }
+            let packet = match format.next_packet() {
+                Ok(p) => p,
+                Err(_) => break,
+            };
+            if packet.track_id() != track.id {
+                continue;
+            }
+            let decoded = match dec.decode(&packet) {
+                Ok(d) => d,
+                Err(symphonia::core::errors::Error::DecodeError(_)) => continue,
+                Err(e) => return Err(e.to_string()),
+            };
+            let spec = *decoded.spec();
+            rate = spec.rate;
+            let ch = spec.channels.count();
+            let mut sb = SampleBuffer::<f32>::new(decoded.capacity() as u64, spec);
+            sb.copy_interleaved_ref(decoded);
+            let data = sb.samples();
+            // подаємо блоками ~50 мс у реальному часі
+            let block = (rate as usize / 20) * ch;
+            for part in data.chunks(block.max(ch)) {
+                if stop.load(Ordering::Relaxed) {
+                    return Ok(());
+                }
+                cb(part, rate, ch);
+                sent_frames += (part.len() / ch) as u64;
+                let due = t0 + Duration::from_secs_f64(sent_frames as f64 / rate as f64);
+                let now = Instant::now();
+                if due > now {
+                    std::thread::sleep(due - now);
+                }
+            }
+        }
+        let _ = rate;
+        if !looped {
+            return Ok(());
+        }
+    }
+}
+
+// ------------------------------------------------------------------ WAV
+pub struct WavRecorder(Mutex<Option<hound::WavWriter<std::io::BufWriter<std::fs::File>>>>);
+
+impl WavRecorder {
+    pub fn create(path: &std::path::Path, rate: u32) -> Result<Self, String> {
+        let spec = hound::WavSpec { channels: 1, sample_rate: rate, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
+        Ok(Self(Mutex::new(Some(hound::WavWriter::create(path, spec).map_err(|e| e.to_string())?))))
+    }
+    pub fn write(&self, pcm: &[u8]) {
+        if let Some(w) = self.0.lock().unwrap().as_mut() {
+            for c in pcm.chunks_exact(2) {
+                let _ = w.write_sample(i16::from_le_bytes([c[0], c[1]]));
+            }
+        }
+    }
+    pub fn close(&self) {
+        if let Some(w) = self.0.lock().unwrap().take() {
+            let _ = w.finalize();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn resampler_lengths_and_quality() {
+        let mut r = Resampler::new(48000, 16000);
+        let x: Vec<f32> = (0..48000).map(|i| (2.0 * std::f32::consts::PI * 440.0 * i as f32 / 48000.0).sin() * 0.5).collect();
+        let mut y = Vec::new();
+        for c in x.chunks(480) {
+            y.extend(r.process(c));
+        }
+        assert!((y.len() as i64 - 16000).abs() < 10, "len {}", y.len());
+        let db = rms_db(&y[2000..]);
+        assert!((db - rms_db(&x[6000..])).abs() < 0.5, "rms {db}");
+        let mut up = Resampler::new(24000, 48000);
+        let z = up.process(&vec![0.1; 2400]);
+        assert!((z.len() as i64 - 4800).abs() < 5);
+    }
+    #[test]
+    fn processor_chunks() {
+        let got = Arc::new(Mutex::new(0usize));
+        let g2 = got.clone();
+        let mut p = InputProcessor::new(44100, 2, "mix", 0.0, Arc::new(move |c: AudioChunk| {
+            assert_eq!(c.pcm.len(), CHUNK_SAMPLES * 2);
+            *g2.lock().unwrap() += 1;
+        }));
+        p.push_interleaved(&vec![0.2; 44100 * 2]);
+        assert!(*got.lock().unwrap() >= 9);
+    }
+    #[test]
+    fn pcm_roundtrip() {
+        let x = vec![0.0, 0.5, -0.5, 1.0];
+        let y = pcm16_to_f32(&f32_to_pcm16(&x));
+        assert!(x.iter().zip(&y).all(|(a, b)| (a - b).abs() < 1e-3));
+    }
+}

@@ -1,0 +1,25 @@
+# Contributing to lu4
+
+Thank you for helping. lu4 is a small project, so the process is light.
+
+## Reporting a problem
+
+1. In lu4 open **Log** and click **Report for Claude**. The report is saved to `%APPDATA%\lu4\logs\` and copied to
+   the clipboard; keys and tokens are masked.
+2. Open an [issue](https://github.com/yevheniikhan/lu4/issues) with what you did, what you expected, what happened,
+   and the report attached. Check it once more for anything you would rather not share.
+
+## Changing the code
+
+1. Read [docs/architecture.md](docs/architecture.md) and [docs/building.md](docs/building.md).
+2. Keep changes focused; one pull request per topic.
+3. Run `cargo test` and `cargo build --release` before opening a pull request. CI runs the same on Windows.
+4. Every user-visible string goes through `i18n.rs` with both Ukrainian and English text.
+5. UI elements use the components in `src/ui/widgets.rs`: square corners, palette colours, drawn icons, no emoji.
+6. Update the user guides and `CHANGELOG.md` (section *Unreleased*) when behaviour changes.
+
+## Style
+
+- `rustfmt` defaults with a line width of about 130 characters (as in the existing code).
+- Comments in Ukrainian or English are both fine; log messages may be in Ukrainian.
+- Never log secrets: register any new secret with `logging::register_secret`.
