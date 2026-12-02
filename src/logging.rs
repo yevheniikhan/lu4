@@ -127,7 +127,7 @@ pub fn init(verbose: bool) {
         log::error!("PANIC: {info}\n{}", std::backtrace::Backtrace::force_capture());
     }));
     log::info!("{}", "=".repeat(70));
-    log::info!("{APP_NAME} {APP_VERSION} запущено");
+    log::info!("{APP_NAME} {APP_VERSION} (build {}) запущено", crate::config::build_id());
     for l in environment_report() {
         log::info!("{l}");
     }

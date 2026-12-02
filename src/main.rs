@@ -24,7 +24,7 @@ fn main() -> eframe::Result<()> {
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title(format!("{} {}", config::APP_NAME, config::version_label()))
+            .with_title(format!("{} {} · {}", config::APP_NAME, config::version_label(), config::build_id()))
             .with_inner_size([w, h])
             .with_min_inner_size([960.0, 640.0])
             .with_icon(Arc::new(ui::app_icon())),
