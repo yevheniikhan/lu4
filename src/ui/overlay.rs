@@ -10,6 +10,22 @@ use std::sync::Arc;
 use std::time::Duration;
 
 
+/// Надсилає команду вікну лише тоді, коли бажане значення змінилося від попереднього надісланого.
+/// Порівнювати з фактичним розміром/позицією не можна: Windows округлює їх (DPI) або обмежує краєм екрана,
+/// і тоді команди йдуть щокадру, а інтерфейс підвисає.
+fn send_if_changed(ctx: &egui::Context, key: &'static str, value: Vec2, cmd: ViewportCommand) {
+    let id = egui::Id::new(("lu4-last-cmd", key));
+    let last: Option<Vec2> = ctx.data(|d| d.get_temp(id));
+    if last.map_or(true, |l| (l - value).length() > 1.0) {
+        ctx.data_mut(|d| d.insert_temp(id, value));
+        ctx.send_viewport_cmd(cmd);
+    }
+}
+
+fn remember_sent(ctx: &egui::Context, key: &'static str, value: Vec2) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new(("lu4-last-cmd", key)), value));
+}
+
 fn rgba(hex: &str, a: f32) -> Color32 {
     let c = parse_hex(hex);
     Color32::from_rgba_unmultiplied(c[0], c[1], c[2], (a.clamp(0.0, 1.0) * 255.0) as u8)
@@ -245,20 +261,20 @@ fn overlay_frame(ctx: &egui::Context, shared: &Arc<Shared>, fonts: &[String]) {
             // після перетягування запам'ятовуємо нову позицію
             g.overlay_x = outer.min.x;
             g.overlay_y = outer.min.y + outer.height();
+            remember_sent(ctx, "ov-pos", outer.min.to_vec2());
         }
         if g.overlay_x < 0.0 || g.overlay_y < 0.0 {
             g.overlay_x = ((monitor.x - width) / 2.0).max(0.0);
             g.overlay_y = monitor.y - 90.0;
         }
         let want = Pos2::new(g.overlay_x, (g.overlay_y - height).max(0.0));
-        if !pointer_down && (outer.min - want).length() > 2.0 {
-            ctx.send_viewport_cmd(ViewportCommand::OuterPosition(want));
+        if !pointer_down {
+            send_if_changed(ctx, "ov-pos", want.to_vec2(), ViewportCommand::OuterPosition(want));
         }
     }
-    if let Some(inner) = info.inner_rect {
-        if (inner.height() - height).abs() > 1.0 || (inner.width() - width).abs() > 1.0 {
-            ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(width, height)));
-        }
+    if info.inner_rect.is_some() {
+        let size = Vec2::new(width, height);
+        send_if_changed(ctx, "ov-size", size, ViewportCommand::InnerSize(size));
     }
 }
 
@@ -408,10 +424,8 @@ fn panel_frame(ctx: &egui::Context, shared: &Arc<Shared>) {
         measured = r.response.rect.size();
     });
     // автопідбір розміру та запам'ятовування позиції
-    if let Some(inner) = info.inner_rect {
-        if measured.x > 10.0 && ((inner.width() - measured.x).abs() > 1.0 || (inner.height() - measured.y).abs() > 1.0) {
-            ctx.send_viewport_cmd(ViewportCommand::InnerSize(measured));
-        }
+    if info.inner_rect.is_some() && measured.x > 10.0 {
+        send_if_changed(ctx, "panel-size", measured, ViewportCommand::InnerSize(measured));
     }
     if let Some(outer) = info.outer_rect {
         let mut g = shared.settings.lock().unwrap();

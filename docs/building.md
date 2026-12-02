@@ -32,6 +32,10 @@ cargo build --release
 target\release\lu4.exe
 ```
 
+`build.rs` embeds the icon (`assets/lu4.ico`) and version details into `lu4.exe`. This needs a resource compiler:
+`rc.exe` from the Windows SDK (MSVC toolchain, used in CI) or `windres` (MinGW). Without one the build still succeeds,
+only the `.exe` file has the default icon in Explorer; the window icon is set at runtime either way.
+
 Release builds use thin LTO and strip symbols (about 15 MB). In release builds the console window is hidden
 (`windows_subsystem = "windows"`); debug builds keep it for log output.
 
@@ -62,7 +66,7 @@ LU4_DEMO=1 LU4_PAGE=subtitles cargo run
 ## Releases
 
 Versions follow [SemVer](https://semver.org/); the version lives in `Cargo.toml` and is shown in the window title
-(for example `0.1.0-beta.1` is displayed as "0.1 beta").
+(for example `0.1.2-beta` is displayed as "0.1.2 beta"; CI builds also show the commit, e.g. "· fd40bc4").
 
 To publish a release:
 
@@ -70,8 +74,8 @@ To publish a release:
 2. commit, then tag and push:
 
    ```bash
-   git tag v0.1.0-beta.1
-   git push origin v0.1.0-beta.1
+   git tag v0.1.2-beta
+   git push origin v0.1.2-beta
    ```
 
 3. CI builds and tests the tag, then the `release` job creates a GitHub release with the zip, the checksum and the

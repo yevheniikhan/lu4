@@ -1,6 +1,6 @@
 # lu4: user guide
 
-Version 0.1 beta · [Українська версія](../uk/user-guide.md)
+Version 0.1.2 beta · [Українська версія](../uk/user-guide.md)
 
 ## Contents
 
@@ -67,7 +67,7 @@ together with keys stored in Windows Credential Manager.
 ![Main window (Ukrainian interface)](../images/main-dark-uk.png)
 
 ```
-┌ lu4 0.1 beta │ ▶ Start │ EN → UK │ UK → EN │ Pause  Voice  Subtitles  Panel │ INPUT ▮▮▮▮  SESSION  NEXT ROTATION  DIALOGUE ≈ ┐
+┌ lu4 0.1.2 beta │ ▶ Start │ EN → UK │ UK → EN │ Pause  Voice  Subtitles  Panel │ INPUT ▮▮▮▮  SESSION  NEXT ROTATION  DIALOGUE ≈ ┐
 ├──────────────────────────────────────────────────────────────────────────────────────────────────────┬──────────┤
 │ TRANSCRIPT  Dialogue_2026-12-02_10-02-11 · 1 session · 12 lines              [+] [↓] [↗] [▭] [×]    │ Settings │ ▣
 │ ORIGINAL EN                              │ TRANSLATION UK                                         │ inspector│ ▣
@@ -230,6 +230,29 @@ UK → EN while you speak. Both directions go into the same dialogue.
 
 Choose the **Chroma key for OBS** subtitle style, add a *Window Capture* source for `lu4 · subtitles` in OBS and
 apply a *Chroma Key* filter with green.
+
+### Virtual microphone: participants hear the translation
+
+**Audio → Virtual microphone** does what recipe B does, with less setup:
+
+1. Install [VB-Audio Virtual Cable](https://vb-audio.com/Cable/) and restart the computer. Windows does not let apps
+   write into a microphone directly, so a virtual cable is required.
+2. Turn on **Send the translated voice to a microphone**. lu4 finds the cable (`CABLE Input`, VoiceMeeter and so on)
+   automatically, or you can pick it.
+3. In Zoom / Meet / Webex choose the **CABLE Output** microphone. The exact name is shown below the list.
+
+Options:
+
+| Option | What it does |
+|---|---|
+| **Translation to microphone** | *Reverse only* (default): only the translation of your speech (UK → EN) goes to the microphone. *Both directions*: the other side's translation too. |
+| **Translation volume** | volume of the translation in the microphone. |
+| **Also send my live voice** | your real microphone is passed into the cable as well, so you are heard when you speak the meeting language or lu4 is paused. |
+| **My voice under translation** | how much of your original voice is heard during reverse translation (0 % = translation only). |
+| **Duck my voice** | your live voice becomes four times quieter while the translation plays. |
+
+The virtual microphone works while lu4 is running (including when paused). When lu4 is stopped nothing goes into the
+cable: switch Zoom back to your normal microphone.
 
 ## 7. Reverse translation
 

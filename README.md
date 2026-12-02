@@ -1,4 +1,7 @@
-<img src="assets/logo.svg" width="64" alt="lu4 logo">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/logo-light.svg">
+  <img src="assets/logo.svg" width="64" alt="lu4 logo">
+</picture>
 
 # lu4
 
@@ -11,7 +14,7 @@
 
 ![Головне вікно lu4](docs/images/main-dark-uk.png)
 
-> Версія **0.1 beta**. Програма в активному тестуванні: інтерфейс і формат налаштувань ще можуть змінюватися.
+> Версія **0.1.2 beta**. Програма в активному тестуванні: інтерфейс і формат налаштувань ще можуть змінюватися.
 
 ---
 
@@ -24,6 +27,8 @@
 - **Субтитри поверх усіх вікон**: 7 готових стилів (кіно, проєктор, хромакей для OBS…), шрифт, розмір,
   обведення, тінь, тло, оригінал над або під перекладом; вікно можна перетягнути й змінити колесом миші.
 - **Плаваюча панель** завжди поверх вікон: напрямок, старт / стоп, пауза, голос, час до ротації, витрати API.
+- **Віртуальний мікрофон**: голос перекладу (і за бажанням ваш живий голос) іде в мікрофон для Zoom / Meet / Webex
+  через віртуальний кабель, тож співрозмовники чують переклад.
 - **Збереження діалогу**: живий запис TXT і JSONL, а наприкінці HTML-таблиця, Markdown, SRT і CSV; за бажанням WAV.
 - **Чотири способи підключення**: ключ Gemini API (AI Studio) або Google Cloud Agent Platform (колишній Vertex AI)
   через `gcloud`, JSON сервісного акаунта чи express-ключ, тобто можна працювати в межах кредитів Google Cloud.
@@ -101,6 +106,8 @@ the whole dialogue.
 - Gap-free long sessions: Gemini Live connections last about ten minutes, so lu4 opens the next one in advance
   (*Overlap*) or resumes with a session handle (*Resume*).
 - Always-on-top subtitles with seven presets and full styling; a floating control panel with rotation timer and API cost.
+- Virtual microphone: the translated voice (and optionally your live voice) goes into a microphone for Zoom / Meet /
+  Webex through a virtual cable, so participants hear the translation.
 - Dialogue saved live (TXT, JSONL) and exported to HTML, Markdown, SRT and CSV; optional WAV recordings.
 - Gemini API key, or Google Cloud Agent Platform (formerly Vertex AI) via `gcloud`, a service account or an express key.
 - Cost estimate in USD, a log with masked secrets and a one-click diagnostic report.

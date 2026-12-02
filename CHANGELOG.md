@@ -5,9 +5,25 @@ All notable changes to lu4 are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.1.2-beta] - 2026-12-02
+
+### Added
+- Virtual microphone (Audio → Virtual microphone): the translated voice goes into a virtual cable (VB-Audio Cable,
+  VoiceMeeter) that Zoom / Meet / Webex use as a microphone; automatic cable detection; optional pass-through of your
+  live voice with its own level, level under translation and ducking while the translation plays.
+- `lu4.exe` now has its own icon and version details (Windows resources, `build.rs`).
+- The window title and the version tooltip show the build commit, e.g. `lu4 0.1.2 beta · fd40bc4`.
+
 ### Changed
-- New logo "equaliser": five vertical bars of different heights inside a circle silhouette (window icon, toolbar,
-  `assets/logo.svg`). The author is now Yevhenii Khan.
+- New logo "equaliser": five vertical bars of different heights inside a circle silhouette. The window and taskbar
+  icon is a white tile with the black mark and a thin grey border, so it stays visible on dark and light backgrounds;
+  the toolbar mark is light on the dark theme; README switches to a light logo on GitHub's dark theme.
+- Author is Yevhenii Khan.
+
+### Fixed
+- Interface stalls: vsync is off (three windows no longer wait for the monitor in turn), repaint requests are merged
+  to at most ~30 per second, subtitle and panel windows no longer re-send size or position every frame when Windows
+  rounds or clamps them, and the transcript draws only the last 300 lines (the full text stays in the dialogue files).
 
 ## [0.1.0-beta.1] - 2026-12-02
 

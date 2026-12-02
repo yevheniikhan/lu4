@@ -3,13 +3,11 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 pub const APP_NAME: &str = "lu4";
-/// Версія для показу: «0.1 beta».
+/// Версія для показу: «0.1.2 beta».
 pub fn version_label() -> String {
     let v = APP_VERSION;
     let core = v.split('-').next().unwrap_or(v);
-    let mut parts = core.split('.');
-    let (ma, mi) = (parts.next().unwrap_or("0"), parts.next().unwrap_or("0"));
-    if v.contains("beta") { format!("{ma}.{mi} beta") } else { core.to_string() }
+    if v.contains("beta") { format!("{core} beta") } else { core.to_string() }
 }
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Короткий хеш коміту збірки (задається в GitHub Actions через GITHUB_SHA), щоб розрізняти збірки.
@@ -91,6 +89,21 @@ pub struct Settings {
     pub reverse_input_device: String,
     pub reverse_output_device: String,
     pub reverse_monitor_device: String,
+    // віртуальний мікрофон: голос перекладу йде у віртуальний кабель, який учасники зустрічі чують як мікрофон
+    pub vmic_enabled: bool,
+    /// вихід віртуального кабелю (наприклад, «CABLE Input»); порожньо = знайти автоматично
+    pub vmic_device: String,
+    /// "reverse" = лише зворотний переклад (моє мовлення для співрозмовників), "both" = обидва напрямки
+    pub vmic_route: String,
+    pub vmic_volume: f32,
+    /// передавати в кабель і мій живий голос з мікрофона
+    pub vmic_own_voice: bool,
+    pub vmic_own_device: String,
+    pub vmic_own_volume: f32,
+    /// частка мого голосу під час зворотного перекладу (0 = лише переклад)
+    pub vmic_own_reverse: f32,
+    /// приглушувати мій голос, поки звучить переклад
+    pub vmic_duck: bool,
     // плаваюча панель
     pub floating_enabled: bool,
     pub floating_show_rotation: bool,
@@ -187,6 +200,15 @@ impl Default for Settings {
             reverse_input_device: DEV_SAME.into(),
             reverse_output_device: DEV_SAME.into(),
             reverse_monitor_device: DEV_SAME.into(),
+            vmic_enabled: false,
+            vmic_device: String::new(),
+            vmic_route: "reverse".into(),
+            vmic_volume: 1.0,
+            vmic_own_voice: true,
+            vmic_own_device: DEV_DEFAULT.into(),
+            vmic_own_volume: 1.0,
+            vmic_own_reverse: 0.0,
+            vmic_duck: true,
             floating_enabled: true,
             floating_show_rotation: true,
             floating_show_cost: true,

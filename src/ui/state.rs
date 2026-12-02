@@ -108,11 +108,14 @@ impl Shared {
         })
     }
 
+    /// Перемальовування всіх вікон. Запити об'єднуються (не частіше ~30 разів на секунду), щоб потік
+    /// подій від перекладу не перевантажував інтерфейс.
     pub fn repaint_all(&self) {
         if let Some(c) = self.ctx.get() {
-            c.request_repaint();
-            c.request_repaint_of(egui::ViewportId::from_hash_of(OVERLAY_ID));
-            c.request_repaint_of(egui::ViewportId::from_hash_of(PANEL_ID));
+            let d = std::time::Duration::from_millis(33);
+            c.request_repaint_after(d);
+            c.request_repaint_after_for(d, egui::ViewportId::from_hash_of(OVERLAY_ID));
+            c.request_repaint_after_for(d, egui::ViewportId::from_hash_of(PANEL_ID));
         }
     }
 

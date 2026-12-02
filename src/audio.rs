@@ -177,6 +177,12 @@ pub fn list_output_devices() -> Vec<String> {
     v
 }
 
+/// Шукає вихід віртуального аудіокабелю (VB-Audio Cable, VoiceMeeter тощо).
+pub fn find_virtual_cable(outputs: &[String]) -> Option<String> {
+    let pref = ["cable input", "voicemeeter input", "voicemeeter vaio", "virtual audio", "virtual cable", "vb-audio"];
+    pref.iter().find_map(|p| outputs.iter().find(|d| d.to_lowercase().contains(p)).cloned())
+}
+
 fn find_device(name: &str, output: bool) -> Result<cpal::Device, String> {
     let host = cpal::default_host();
     if name.is_empty() {
@@ -532,6 +538,15 @@ impl WavRecorder {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn virtual_cable_detection() {
+        let outs = vec!["Speakers (Realtek)".to_string(), "CABLE Input (VB-Audio Virtual Cable)".to_string()];
+        assert_eq!(find_virtual_cable(&outs).as_deref(), Some("CABLE Input (VB-Audio Virtual Cable)"));
+        assert_eq!(find_virtual_cable(&["Speakers".to_string()]), None);
+        let vm = vec!["VoiceMeeter Input (VB-Audio VoiceMeeter VAIO)".to_string()];
+        assert!(find_virtual_cable(&vm).is_some());
+    }
+
     use super::*;
     #[test]
     fn resampler_lengths_and_quality() {

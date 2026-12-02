@@ -19,6 +19,8 @@ use widgets::*;
 
 const LANGS: &[&str] = &["uk", "en", "pl", "de", "fr", "es", "it", "pt", "cs", "sk", "ro", "lt", "lv", "et", "hu", "bg",
                          "nl", "sv", "fi", "da", "no", "tr", "ja", "zh", "ko", "ar", "hi", "ka"];
+/// Скільки останніх рядків показувати в транскрипті (решта у файлах діалогу).
+const TRANSCRIPT_TAIL: usize = 300;
 const MODELS: &[&str] = &["gemini-3.5-live-translate-preview"];
 
 #[derive(Clone, Copy, PartialEq)]
@@ -44,7 +46,8 @@ pub struct App {
     applied_theme: Option<bool>,
 }
 
-/// Піктограма вікна й панелі задач: логотип «еквалайзер» (чорні смуги в силуеті кола).
+/// Піктограма вікна й панелі задач: білий квадрат із чорним знаком «еквалайзер» і тонкою сірою рамкою,
+/// щоб знак не зливався ні з темним, ні зі світлим тлом (так само як assets/icon.svg і assets/lu4.ico).
 pub fn app_icon() -> egui::IconData {
     let n = 64usize;
     let mut rgba = vec![0u8; n * n * 4];
@@ -54,15 +57,19 @@ pub fn app_icon() -> egui::IconData {
             let mut cov = 0u32;
             for sy in 0..4 {
                 for sx in 0..4 {
-                    let fx = (x as f32 + (sx as f32 + 0.5) / 4.0) * 100.0 / n as f32;
-                    let fy = (y as f32 + (sy as f32 + 0.5) / 4.0) * 100.0 / n as f32;
+                    // знак займає 72 % плитки з відступом 14 %
+                    let fx = ((x as f32 + (sx as f32 + 0.5) / 4.0) * 100.0 / n as f32 - 14.0) / 0.72;
+                    let fy = ((y as f32 + (sy as f32 + 0.5) / 4.0) * 100.0 / n as f32 - 14.0) / 0.72;
                     if widgets::logo_contains(fx, fy) {
                         cov += 1;
                     }
                 }
             }
+            let edge = x == 0 || y == 0 || x == n - 1 || y == n - 1;
+            let bg = if edge { 0xC8u32 } else { 0xFF };
+            let v = (bg * (16 - cov) / 16) as u8;
             let i = (y * n + x) * 4;
-            rgba[i..i + 4].copy_from_slice(&[0, 0, 0, (cov * 255 / 16) as u8]);
+            rgba[i..i + 4].copy_from_slice(&[v, v, v, 255]);
         }
     }
     egui::IconData { rgba, width: n as u32, height: n as u32 }
@@ -367,7 +374,11 @@ impl App {
     fn transcript(&mut self, ui: &mut egui::Ui, p: &Pal) {
         let (lines, partial, running) = {
             let l = self.sh.live.lock().unwrap();
-            ([l.lines[0].clone(), l.lines[1].clone()], l.partial.clone(), l.running)
+            // показуємо лише останні рядки: повний текст зберігається у файлах діалогу
+            let tail = |q: &std::collections::VecDeque<state::Line>| -> Vec<state::Line> {
+                q.iter().skip(q.len().saturating_sub(TRANSCRIPT_TAIL)).cloned().collect()
+            };
+            ([tail(&l.lines[0]), tail(&l.lines[1])], l.partial.clone(), l.running)
         };
         let e = self.sh.settings.lock().unwrap().effective();
         let rev = e.is_reverse();
@@ -731,6 +742,44 @@ impl App {
             hint(ui, p, t("aud.rev_hint"));
             ui.add_space(8.0);
         }
+        if section_header(ui, p, "aud-vmic", t("vmic.title"), s.vmic_enabled) {
+            ui.add_space(6.0);
+            row(ui, p, "", |ui| ui.checkbox(&mut s.vmic_enabled, t("vmic.enable")));
+            let auto = audio::find_virtual_cable(&outputs);
+            row(ui, p, t("vmic.device"), |ui| {
+                let shown = if s.vmic_device.is_empty() {
+                    match &auto { Some(d) => tf("vmic.auto", &[d]), None => t("vmic.auto_none").to_string() }
+                } else { s.vmic_device.clone() };
+                egui::ComboBox::from_id_salt("vmic").width(ui.available_width() - 4.0).selected_text(shown).truncate().show_ui(ui, |ui| {
+                    ui.selectable_value(&mut s.vmic_device, String::new(), t("vmic.auto_label"));
+                    ui.separator();
+                    for d in &outputs { ui.selectable_value(&mut s.vmic_device, d.clone(), d); }
+                });
+            });
+            let cable = if s.vmic_device.is_empty() { auto.clone() } else { Some(s.vmic_device.clone()) };
+            match &cable {
+                Some(d) => hint(ui, p, &tf("vmic.hint", &[&d.replace("Input", "Output")])),
+                None => {
+                    hint(ui, p, t("vmic.install_hint"));
+                    row(ui, p, "", |ui| {
+                        if button(ui, p, Some(Icon::External), "VB-Audio Cable", 0, 0.0, 26.0).clicked() { let _ = open::that("https://vb-audio.com/Cable/"); }
+                    });
+                }
+            }
+            row(ui, p, t("vmic.route"), |ui| {
+                let o = [("reverse", t("vmic.route_reverse").to_string()), ("both", t("vmic.route_both").to_string())];
+                segmented(ui, p, &mut s.vmic_route, &o, None)
+            });
+            row(ui, p, t("vmic.volume"), |ui| ui.add(egui::Slider::new(&mut s.vmic_volume, 0.0..=1.5).show_value(false)));
+            ui.add_space(4.0);
+            row(ui, p, "", |ui| ui.checkbox(&mut s.vmic_own_voice, t("vmic.own")));
+            row(ui, p, t("vmic.own_device"), |ui| Self::device_combo(ui, "vmic_own", &mut s.vmic_own_device, &inputs, &[(DEV_DEFAULT, "aud.default")]));
+            row(ui, p, t("vmic.own_volume"), |ui| ui.add(egui::Slider::new(&mut s.vmic_own_volume, 0.0..=1.5).show_value(false)));
+            row(ui, p, t("vmic.own_reverse"), |ui| ui.add(egui::Slider::new(&mut s.vmic_own_reverse, 0.0..=1.0).custom_formatter(|v, _| format!("{:.0} %", v * 100.0))));
+            row(ui, p, "", |ui| ui.checkbox(&mut s.vmic_duck, t("vmic.duck")));
+            hint(ui, p, t("vmic.note"));
+            ui.add_space(8.0);
+        }
         if section_header(ui, p, "aud-eco", t("aud.economy"), false) {
             ui.add_space(6.0);
             row(ui, p, "", |ui| ui.checkbox(&mut s.gate_enabled, t("aud.gate")));
@@ -739,7 +788,7 @@ impl App {
             row(ui, p, t("aud.in_buffer"), |ui| ui.add(egui::Slider::new(&mut s.max_input_buffer_s, 5.0..=120.0).suffix(" s")));
             ui.add_space(8.0);
         }
-        *self.sh.ctrl.volumes.lock().unwrap() = (s.output_volume, s.monitor_volume);
+        *self.sh.ctrl.volumes.lock().unwrap() = crate::controller::Volumes::from(&s);
         *self.sh.settings.lock().unwrap() = s;
         if refresh {
             self.refresh_devices();
