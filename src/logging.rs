@@ -85,6 +85,10 @@ impl FileLogger {
 impl log::Log for FileLogger {
     fn enabled(&self, m: &log::Metadata) -> bool {
         let own = m.target().starts_with("lu4");
+        // у детальному режимі пишемо й повідомлення eframe про створення/видалення вікон (діагностика)
+        if m.target().starts_with("eframe::native") && VERBOSE.load(std::sync::atomic::Ordering::Relaxed) {
+            return m.level() <= log::Level::Debug;
+        }
         if own {
             m.level() <= if VERBOSE.load(std::sync::atomic::Ordering::Relaxed) { log::Level::Debug } else { log::Level::Info }
         } else {

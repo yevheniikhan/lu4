@@ -119,7 +119,7 @@ impl Controller {
             running.store(false, Ordering::SeqCst);
             let _ = tx.send(UiEvent::State { running: false });
             if let Some(c) = repaint.lock().unwrap().as_ref() {
-                c.request_repaint();
+                c.request_repaint_of(egui::ViewportId::ROOT);
             }
         });
     }
@@ -181,7 +181,7 @@ impl Session {
 
     fn repaint(&self) {
         if let Some(c) = self.repaint.lock().unwrap().as_ref() {
-            c.request_repaint();
+            c.request_repaint_of(egui::ViewportId::ROOT);
         }
     }
 

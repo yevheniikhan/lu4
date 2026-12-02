@@ -5,6 +5,17 @@ All notable changes to lu4 are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.1.4-beta] - 2026-12-02
+
+### Fixed
+- The empty "egui window" could still pop up with subtitles on. Background threads now address only the main window
+  explicitly (previously the translation thread asked egui for the "current" window, which could resolve to a
+  subtitle or panel window mid-frame). A guard detects any window the app did not open, removes it on the next frame
+  of the main window and records it in the log.
+
+### Added
+- With **Verbose log** on, the log also records eframe's window creation and removal, to diagnose window issues.
+
 ## [0.1.3-beta] - 2026-12-02
 
 ### Fixed

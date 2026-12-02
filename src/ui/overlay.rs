@@ -26,6 +26,27 @@ fn remember_sent(ctx: &egui::Context, key: &'static str, value: Vec2) {
     ctx.data_mut(|d| d.insert_temp(egui::Id::new(("lu4-last-cmd", key)), value));
 }
 
+/// Захист від зайвого порожнього вікна «egui window». Якщо eframe створив вікно, якого програма не
+/// показувала, просимо головне вікно перемалюватися: його кадр прибирає такі вікна. Подію записуємо в журнал.
+pub fn guard_stray_windows(ctx: &egui::Context, overlay_on: bool, panel_on: bool) {
+    let mut known = vec![ViewportId::ROOT];
+    if overlay_on { known.push(ViewportId::from_hash_of(OVERLAY_ID)); }
+    if panel_on { known.push(ViewportId::from_hash_of(PANEL_ID)); }
+    let strays: Vec<(ViewportId, Option<String>)> = ctx.input(|i| {
+        i.raw.viewports.iter().filter(|(id, _)| !known.contains(id)).map(|(id, v)| (*id, v.title.clone())).collect()
+    });
+    if strays.is_empty() {
+        return;
+    }
+    let key = egui::Id::new("lu4-stray-logged");
+    let logged: usize = ctx.data(|d| d.get_temp(key)).unwrap_or(0);
+    if logged < 20 {
+        log::warn!("Зайве вікно egui (буде прибране): {strays:?}; поточне вікно {:?}", ctx.viewport_id());
+        ctx.data_mut(|d| d.insert_temp(key, logged + 1));
+    }
+    ctx.request_repaint_of(ViewportId::ROOT);
+}
+
 fn rgba(hex: &str, a: f32) -> Color32 {
     let c = parse_hex(hex);
     Color32::from_rgba_unmultiplied(c[0], c[1], c[2], (a.clamp(0.0, 1.0) * 255.0) as u8)
@@ -148,6 +169,12 @@ pub fn show_overlay(ctx: &egui::Context, shared: Arc<Shared>, fonts: Arc<Vec<Str
 }
 
 fn overlay_frame(ctx: &egui::Context, shared: &Arc<Shared>, fonts: &[String]) {
+    {
+        let g = shared.settings.lock().unwrap();
+        let (o, p) = (g.overlay_enabled, g.floating_enabled);
+        drop(g);
+        guard_stray_windows(ctx, o, p);
+    }
     let s = shared.settings.lock().unwrap().clone();
     let (lines, partial) = {
         let mut live = shared.live.lock().unwrap();
@@ -323,6 +350,12 @@ pub fn rotation_text(s: &Settings, conn_age: f64) -> (String, bool) {
 }
 
 fn panel_frame(ctx: &egui::Context, shared: &Arc<Shared>) {
+    {
+        let g = shared.settings.lock().unwrap();
+        let (o, p) = (g.overlay_enabled, g.floating_enabled);
+        drop(g);
+        guard_stray_windows(ctx, o, p);
+    }
     let s = shared.settings.lock().unwrap().clone();
     let e = s.effective();
     let (running, starting, metrics) = {

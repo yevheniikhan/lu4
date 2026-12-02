@@ -1,6 +1,6 @@
 # lu4: user guide
 
-Version 0.1.3 beta · [Українська версія](../uk/user-guide.md)
+Version 0.1.4 beta · [Українська версія](../uk/user-guide.md)
 
 ## Contents
 

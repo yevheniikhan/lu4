@@ -1,6 +1,6 @@
 [package]
 name = "lu4"
-version = "0.1.3-beta"
+version = "0.1.4-beta"
 edition = "2021"
 description = "lu4: live EN<->UK speech translation with Gemini Live Translate"
 repository = "https://github.com/yevheniikhan/lu4"

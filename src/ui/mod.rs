@@ -113,6 +113,32 @@ impl App {
         if std::env::var("LU4_DEMO").is_err() {
             return;
         }
+        if std::env::var("LU4_STRESS").is_ok() {
+            // імітація потоку подій живої сесії (для пошуку проблем із вікнами)
+            let sh = self.sh.clone();
+            std::thread::spawn(move || {
+                let mut k = 0u64;
+                loop {
+                    k += 1;
+                    if let Some(c) = sh.ctrl.repaint.lock().unwrap().clone() { c.request_repaint_of(egui::ViewportId::ROOT); }
+                    {
+                        let mut l = sh.live.lock().unwrap();
+                        l.ov_partial = [format!("partial {k}"), format!("частково {k}")];
+                        l.ov_last_update = std::time::Instant::now();
+                    }
+                    sh.status(format!("stress {k}"), Level::Info);
+                    if std::env::var("LU4_STRESS").as_deref() == Ok("ghost") && k % 100 == 0 {
+                        // навмисно створює «чуже» вікно, щоб перевірити захист
+                        if let Some(c) = sh.ctx.get() { c.request_repaint_of(egui::ViewportId::from_hash_of("ghost-test")); }
+                    }
+                    if std::env::var("LU4_STRESS").as_deref() == Ok("toggle") && k % 150 == 0 {
+                        let mut g = sh.settings.lock().unwrap();
+                        g.floating_enabled = !g.floating_enabled;
+                    }
+                    std::thread::sleep(Duration::from_millis(3));
+                }
+            });
+        }
         let mut l = self.sh.live.lock().unwrap();
         l.add_event_line("EN → UK · 10:02:11".into(), false);
         let pairs = [("Good morning, colleagues, and welcome to the round table on EUDR implementation.",
@@ -1157,6 +1183,7 @@ impl eframe::App for App {
             (s.dark_theme, s.overlay_enabled, s.floating_enabled, s.ui_lang.clone())
         };
         set_lang(i18n::lang_from_code(&lang));
+        overlay::guard_stray_windows(ctx, overlay_on, panel_on);
         let p = Pal::new(dark);
         self.apply_theme(ctx, &p);
         self.hotkeys(ctx);
