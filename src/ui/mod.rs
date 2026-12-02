@@ -399,7 +399,13 @@ impl App {
                     Some(f) => tf("dlg.info", &[&f.file_name().map(|x| x.to_string_lossy().to_string()).unwrap_or_default(), &sessions, &n]),
                     None => t("dlg.not_started").into(),
                 };
-                ui.add(egui::Label::new(RichText::new(info).font(ui_font(11.5)).color(p.text3)).truncate());
+                // місце для п'яти кнопок праворуч, щоб довгий текст не заходив під них
+                let w = (ui.available_width() - 5.0 * 32.0 - 12.0).max(40.0);
+                ui.scope(|ui| {
+                    ui.set_max_width(w);
+                    ui.add(egui::Label::new(RichText::new(info.clone()).font(ui_font(11.5)).color(p.text3)).truncate())
+                        .on_hover_text(info);
+                });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
                     if icon_button(ui, p, Icon::Close, 30.0, false, t("dlg.clear")).clicked() { self.sh.live.lock().unwrap().clear_text(); }

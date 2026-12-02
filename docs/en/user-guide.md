@@ -1,6 +1,6 @@
 # STRILA: user guide
 
-Version 0.1.2 beta · [Українська версія](../uk/user-guide.md)
+Version 0.1.3 beta · [Українська версія](../uk/user-guide.md)
 
 ## Contents
 
