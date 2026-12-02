@@ -1,0 +1,472 @@
+//! Сесія перекладу: звук -> Gemini -> голос/субтитри/діалог. Окремий потік із власним runtime tokio.
+use crate::audio::{self, AudioChunk, FileInput, Player, WavRecorder};
+use crate::config::*;
+use crate::gemini::{self, Ch, Ctx, Engine, EngineEvent, Level, StatsInner};
+use crate::i18n::{t, tf};
+use crate::secrets::Secrets;
+use crate::transcript::{instant_to_unix, DialogueStore, LineAssembler};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Debug, Default)]
+pub struct Metrics {
+    pub elapsed: f64,
+    pub conn_age: f64,
+    pub conn_label: String,
+    pub reconnects: u32,
+    pub in_backlog: f32,
+    pub out_backlog: f32,
+    pub cost: f64,
+}
+
+pub enum UiEvent {
+    Status(String, Level),
+    Log(String),
+    Line { ch: Ch, text: String, wall: f64, lang: String },
+    Partial { ch: Ch, text: String },
+    Levels { input: f32, output: f32 },
+    Metrics(Metrics),
+    State { running: bool },
+}
+
+pub struct Controller {
+    rx: Mutex<Option<Receiver<UiEvent>>>,
+    tx: Sender<UiEvent>,
+    pub running: Arc<AtomicBool>,
+    stop: Arc<AtomicBool>,
+    pub paused: Arc<AtomicBool>,
+    pub voice: Arc<AtomicBool>,
+    pub volumes: Arc<Mutex<(f32, f32)>>,
+    pub repaint: Arc<Mutex<Option<egui::Context>>>,
+}
+
+impl Controller {
+    pub fn new() -> Self {
+        let (tx, rx) = std::sync::mpsc::channel();
+        Self {
+            rx: Mutex::new(Some(rx)), tx,
+            running: Arc::new(AtomicBool::new(false)),
+            stop: Arc::new(AtomicBool::new(false)),
+            paused: Arc::new(AtomicBool::new(false)),
+            voice: Arc::new(AtomicBool::new(true)),
+            volumes: Arc::new(Mutex::new((1.0, 0.7))),
+            repaint: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    /// Приймач подій (забирається один раз потоком-насосом інтерфейсу).
+    pub fn take_rx(&self) -> Receiver<UiEvent> {
+        self.rx.lock().unwrap().take().expect("receiver already taken")
+    }
+
+    #[allow(dead_code)]
+    pub fn sender(&self) -> Sender<UiEvent> {
+        self.tx.clone()
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.running.load(Ordering::Relaxed)
+    }
+
+    pub fn stop(&self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+
+    pub fn set_paused(&self, p: bool) {
+        self.paused.store(p, Ordering::Relaxed);
+        if self.is_running() {
+            let _ = self.tx.send(UiEvent::Status(t(if p { "st.paused" } else { "st.resumed" }).into(),
+                                                 if p { Level::Warn } else { Level::Ok }));
+        }
+    }
+
+    pub fn start(&self, s: Settings, dialogue: Arc<Mutex<DialogueStore>>, secrets: Arc<Secrets>,
+                 endpoint: Option<gemini::EndpointFn>) {
+        if self.running.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        self.stop.store(false, Ordering::Relaxed);
+        self.paused.store(false, Ordering::Relaxed);
+        self.voice.store(s.voice_enabled, Ordering::Relaxed);
+        *self.volumes.lock().unwrap() = (s.output_volume, s.monitor_volume);
+        let sess = Session {
+            s, dialogue, secrets, endpoint,
+            tx: self.tx.clone(),
+            stop: self.stop.clone(),
+            paused: self.paused.clone(),
+            voice: self.voice.clone(),
+            volumes: self.volumes.clone(),
+            repaint: self.repaint.clone(),
+        };
+        let running = self.running.clone();
+        let tx = self.tx.clone();
+        let repaint = self.repaint.clone();
+        let _ = std::thread::Builder::new().name("session".into()).spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build();
+            match rt {
+                Ok(rt) => {
+                    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| rt.block_on(sess.run())));
+                    if r.is_err() {
+                        let _ = tx.send(UiEvent::Status("panic (див. лог)".into(), Level::Error));
+                    }
+                }
+                Err(e) => {
+                    let _ = tx.send(UiEvent::Status(format!("tokio: {e}"), Level::Error));
+                }
+            }
+            running.store(false, Ordering::SeqCst);
+            let _ = tx.send(UiEvent::State { running: false });
+            if let Some(c) = repaint.lock().unwrap().as_ref() {
+                c.request_repaint();
+            }
+        });
+    }
+}
+
+struct Session {
+    s: Settings,
+    dialogue: Arc<Mutex<DialogueStore>>,
+    secrets: Arc<Secrets>,
+    endpoint: Option<gemini::EndpointFn>,
+    tx: Sender<UiEvent>,
+    stop: Arc<AtomicBool>,
+    paused: Arc<AtomicBool>,
+    voice: Arc<AtomicBool>,
+    volumes: Arc<Mutex<(f32, f32)>>,
+    repaint: Arc<Mutex<Option<egui::Context>>>,
+}
+
+enum InputHandle {
+    Stream(#[allow(dead_code)] cpal::Stream),
+    File(FileInput),
+}
+
+impl Session {
+    fn ui(&self, e: UiEvent) {
+        if let UiEvent::Status(s, l) = &e {
+            match l {
+                Level::Error => log::error!("СТАТУС: {s}"),
+                Level::Warn => log::warn!("СТАТУС: {s}"),
+                _ => log::info!("СТАТУС: {s}"),
+            }
+        }
+        let _ = self.tx.send(e);
+    }
+
+    fn repaint(&self) {
+        if let Some(c) = self.repaint.lock().unwrap().as_ref() {
+            c.request_repaint();
+        }
+    }
+
+    async fn run(self) {
+        let s = self.s.clone();
+        let t0 = Instant::now();
+        log::info!("СТАРТ сесії {} → {}, спосіб {}, вхід {}:{}", s.source_lang, s.target_lang, s.backend, s.input_kind,
+                   if s.input_kind == "file" { &s.input_file } else if s.input_kind == "loopback" { &s.loopback_device } else { &s.input_device });
+        // ---------- виходи
+        let mut streams: Vec<cpal::Stream> = Vec::new();
+        let mut players: Vec<Player> = Vec::new();
+        for (dev, vol, name) in [(&s.output_device, s.output_volume, "out"), (&s.monitor_device, s.monitor_volume, "monitor")] {
+            if dev == DEV_NONE || dev == DEV_SAME {
+                continue;
+            }
+            match audio::start_player(dev, vol, s.max_voice_backlog_s, name) {
+                Ok((st, p)) => {
+                    self.ui(UiEvent::Log(format!("{name}: {}, {} Hz", p.0.device_name, p.0.rate)));
+                    streams.push(st);
+                    players.push(p);
+                }
+                Err(e) => self.ui(UiEvent::Status(format!("{name}: {e}"), Level::Warn)),
+            }
+        }
+        // ---------- діалог і записи
+        let direction = format!("{}>{}", s.source_lang, s.target_lang);
+        let (folder, session_no) = {
+            let mut d = self.dialogue.lock().unwrap();
+            d.root = s.output_dir.clone().into();
+            let f = d.ensure().ok();
+            (f, d.session_start(&s.source_lang, &s.target_lang))
+        };
+        let rec_in = if s.record_input_wav {
+            folder.as_ref().and_then(|f| WavRecorder::create(&f.join(format!("session{session_no:02}_input_16k.wav")), 16000).ok())
+        } else { None };
+        let rec_out = if s.record_output_wav {
+            folder.as_ref().and_then(|f| WavRecorder::create(&f.join(format!("session{session_no:02}_translation_24k.wav")), 24000).ok())
+        } else { None };
+
+        // ---------- вхід
+        let (raw_tx, mut raw_rx) = tokio::sync::mpsc::unbounded_channel::<AudioChunk>();
+        let sink: audio::ChunkSink = Arc::new(move |c| { let _ = raw_tx.send(c); });
+        let input = match s.input_kind.as_str() {
+            "file" => {
+                let src_player = if s.file_play_source {
+                    let dev = if s.monitor_device != DEV_NONE && s.monitor_device != DEV_SAME { s.monitor_device.clone() } else { DEV_DEFAULT.to_string() };
+                    match audio::start_player(&dev, s.file_source_volume, 0.0, "source") {
+                        Ok((st, p)) => { streams.push(st); Some(p) }
+                        Err(e) => { log::warn!("source player: {e}"); None }
+                    }
+                } else { None };
+                FileInput::start(s.input_file.clone(), s.file_loop, s.input_channel.clone(), s.input_gain_db, sink, src_player)
+                    .map(|f| (InputHandle::File(f), s.input_file.clone()))
+            }
+            "loopback" => audio::start_input(&s.loopback_device, true, &s.input_channel, s.input_gain_db, sink)
+                .map(|(st, n)| (InputHandle::Stream(st), n)),
+            _ => audio::start_input(&s.input_device, false, &s.input_channel, s.input_gain_db, sink)
+                .map(|(st, n)| (InputHandle::Stream(st), n)),
+        };
+        let (input, input_name) = match input {
+            Ok(x) => x,
+            Err(e) => {
+                self.ui(UiEvent::Status(tf("st.start_failed", &[&e]), Level::Error));
+                let mut d = self.dialogue.lock().unwrap();
+                d.session_end(0.0, t0.elapsed().as_secs_f64(), 0);
+                return;
+            }
+        };
+        self.ui(UiEvent::Log(format!("{} → {} · {}: {}", s.source_lang.to_uppercase(), s.target_lang.to_uppercase(), s.input_kind, input_name)));
+        self.ui(UiEvent::State { running: true });
+
+        // ---------- рушій
+        let (ev_tx, mut ev_rx) = tokio::sync::mpsc::unbounded_channel::<EngineEvent>();
+        let (eng_tx, eng_rx) = tokio::sync::mpsc::unbounded_channel::<AudioChunk>();
+        let stats = Arc::new(Mutex::new(StatsInner::default()));
+        let ctx = Ctx { ev: ev_tx, stats: stats.clone(), stop: self.stop.clone(), paused: self.paused.clone(),
+                        handle: Arc::new(Mutex::new(None)) };
+        let endpoint = self.endpoint.clone().unwrap_or_else(|| {
+            let s2 = s.clone();
+            let sec = self.secrets.clone();
+            Arc::new(move || gemini::build_endpoint(&s2, &sec))
+        });
+        let engine = Engine::new(s.clone(), endpoint, ctx);
+        let mut eng_task = tokio::spawn(engine.run(eng_rx));
+
+        // ---------- головний цикл
+        let mut asm = [LineAssembler::new(s.max_line_chars, s.line_timeout_s), LineAssembler::new(s.max_line_chars, s.line_timeout_s)];
+        let langs = [s.source_lang.clone(), s.target_lang.clone()];
+        let mut last_preview = [String::new(), String::new()];
+        let mut tick = tokio::time::interval(Duration::from_millis(250));
+        let mut n_tick: u64 = 0;
+        let mut in_level = -120.0f32;
+        let mut chunks: u64 = 0;
+        let mut last_signal = Instant::now();
+        let mut warned = false;
+        let mut eng_done = false;
+
+        let finish_lines = |this: &Session, ch: Ch, lines: Vec<crate::transcript::FinishedLine>| {
+            let idx = if ch == Ch::Src { 0 } else { 1 };
+            for l in lines {
+                let (ws, we) = (instant_to_unix(l.start), instant_to_unix(l.end));
+                this.dialogue.lock().unwrap().add(ch == Ch::Src, &langs[idx], &l.text, ws, we, &direction);
+                this.ui(UiEvent::Line { ch, text: l.text, wall: ws, lang: langs[idx].clone() });
+            }
+        };
+
+        loop {
+            tokio::select! {
+                c = raw_rx.recv() => {
+                    if let Some(c) = c {
+                        chunks += 1;
+                        in_level = c.level_db;
+                        if c.level_db > -75.0 { last_signal = Instant::now(); }
+                        if let Some(r) = &rec_in { r.write(&c.pcm); }
+                        if !self.paused.load(Ordering::Relaxed) { let _ = eng_tx.send(c); }
+                    }
+                }
+                ev = ev_rx.recv() => {
+                    match ev {
+                        Some(EngineEvent::Text(ch, text)) => {
+                            let i = if ch == Ch::Src { 0 } else { 1 };
+                            let lines = asm[i].add(&text);
+                            finish_lines(&self, ch, lines);
+                            let p = asm[i].preview();
+                            if p != last_preview[i] { last_preview[i] = p.clone(); self.ui(UiEvent::Partial { ch, text: p }); }
+                            self.repaint();
+                        }
+                        Some(EngineEvent::Audio(a, rate)) => {
+                            if let Some(r) = &rec_out { r.write(&a); }
+                            if self.voice.load(Ordering::Relaxed) {
+                                for p in &players {
+                                    if let Some(sec) = p.feed_pcm16(&a, rate) {
+                                        self.ui(UiEvent::Log(tf("st.voice_drop", &[&format!("{sec:.1}")])));
+                                    }
+                                }
+                            }
+                        }
+                        Some(EngineEvent::Status(m, l)) => { self.ui(UiEvent::Status(m, l)); self.repaint(); }
+                        Some(EngineEvent::Log(m)) => self.ui(UiEvent::Log(m)),
+                        None => {}
+                    }
+                }
+                r = &mut eng_task, if !eng_done => {
+                    eng_done = true;
+                    match r {
+                        Ok(Err(e)) => self.ui(UiEvent::Status(tf("st.fatal", &[&e]), Level::Error)),
+                        Err(e) => self.ui(UiEvent::Status(format!("engine: {e}"), Level::Error)),
+                        Ok(Ok(())) => {}
+                    }
+                    self.stop.store(true, Ordering::Relaxed);
+                }
+                _ = tick.tick() => {
+                    n_tick += 1;
+                    for (i, ch) in [(0usize, Ch::Src), (1, Ch::Tgt)] {
+                        let lines = asm[i].tick();
+                        finish_lines(&self, ch, lines);
+                        let p = asm[i].preview();
+                        if p != last_preview[i] { last_preview[i] = p.clone(); self.ui(UiEvent::Partial { ch, text: p }); }
+                    }
+                    let (ov, mv) = *self.volumes.lock().unwrap();
+                    for p in &players { p.set_volume(if p.0.name == "out" { ov } else { mv }); }
+                    if !self.voice.load(Ordering::Relaxed) { for p in &players { p.clear(); } }
+                    let out_db = players.iter().map(|p| p.level_db()).fold(-120.0f32, f32::max);
+                    self.ui(UiEvent::Levels { input: in_level, output: out_db });
+                    // сторож тиші
+                    if !self.paused.load(Ordering::Relaxed) && t0.elapsed().as_secs() > 6 {
+                        let desc = format!("{}: {}", s.input_kind, input_name);
+                        let msg = if chunks == 0 {
+                            Some(tf("st.no_input", &[&desc]))
+                        } else if last_signal.elapsed().as_secs() > 10 {
+                            Some(tf("st.silence", &[&last_signal.elapsed().as_secs(), &desc, &format!("{in_level:.0}")]))
+                        } else { None };
+                        match (msg, warned) {
+                            (Some(m), false) => { warned = true; self.ui(UiEvent::Status(m, Level::Warn)); }
+                            (None, true) => { warned = false; self.ui(UiEvent::Status(t("st.input_ok").into(), Level::Ok)); }
+                            _ => {}
+                        }
+                    }
+                    if let InputHandle::File(f) = &input {
+                        if let Some(e) = f.error.lock().unwrap().take() { self.ui(UiEvent::Status(e, Level::Error)); }
+                        if f.finished.load(Ordering::Relaxed) {
+                            self.ui(UiEvent::Status(t("st.file_done").into(), Level::Ok));
+                            self.stop.store(true, Ordering::Relaxed);
+                        }
+                    }
+                    if n_tick % 4 == 0 {
+                        let st = stats.lock().unwrap();
+                        let m = Metrics {
+                            elapsed: t0.elapsed().as_secs_f64(),
+                            conn_age: st.conn_started.map(|c| c.elapsed().as_secs_f64()).unwrap_or(0.0),
+                            conn_label: st.conn_label.clone(),
+                            reconnects: st.reconnects,
+                            in_backlog: st.buffer_s,
+                            out_backlog: players.iter().map(|p| p.backlog_s()).fold(0.0, f32::max),
+                            cost: Engine::cost_usd(&st, &s),
+                        };
+                        if n_tick % 240 == 0 { log::info!("МЕТРИКИ: {m:?}"); }
+                        drop(st);
+                        self.ui(UiEvent::Metrics(m));
+                    }
+                    self.repaint();
+                    if self.stop.load(Ordering::Relaxed) {
+                        break;
+                    }
+                }
+            }
+        }
+        // ---------- завершення
+        self.stop.store(true, Ordering::Relaxed);
+        if !eng_done {
+            let _ = tokio::time::timeout(Duration::from_secs(8), &mut eng_task).await;
+        }
+        drop(input);
+        for (i, ch) in [(0usize, Ch::Src), (1, Ch::Tgt)] {
+            asm[i].set_volatile("");
+            let lines = asm[i].flush();
+            finish_lines(&self, ch, lines);
+            self.ui(UiEvent::Partial { ch, text: String::new() });
+        }
+        drop(streams);
+        for r in [&rec_in, &rec_out].into_iter().flatten() {
+            r.close();
+        }
+        let (cost, reconnects) = {
+            let st = stats.lock().unwrap();
+            (Engine::cost_usd(&st, &s), st.reconnects)
+        };
+        let dur = t0.elapsed().as_secs_f64();
+        {
+            let mut d = self.dialogue.lock().unwrap();
+            d.session_end(cost, dur, reconnects);
+            d.export_all(&s.export_formats);
+        }
+        self.ui(UiEvent::Status(tf("st.stopped", &[&format!("{:.1}", dur / 60.0), &reconnects, &format!("{cost:.3}")]), Level::Info));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gemini::engine_tests::{fake_server, Behaviour};
+    use crate::gemini::Endpoint;
+
+    fn write_wav(path: &std::path::Path, secs: f32) {
+        let spec = hound::WavSpec { channels: 2, sample_rate: 44100, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
+        let mut w = hound::WavWriter::create(path, spec).unwrap();
+        for i in 0..(44100.0 * secs) as usize {
+            let t = i as f32 / 44100.0;
+            let on = (t * 0.5 * std::f32::consts::TAU).sin() > 0.0;
+            let v = if on { (0.3 * (t * 220.0 * std::f32::consts::TAU).sin() * 32767.0) as i16 } else { 0 };
+            w.write_sample(v).unwrap();
+            w.write_sample(v).unwrap();
+        }
+        w.finalize().unwrap();
+    }
+
+    #[test]
+    fn session_two_directions_one_dialogue() {
+        crate::i18n::set_lang(crate::i18n::Lang::En);
+        let dir = std::env::temp_dir().join(format!("lu4_ctrl_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let wav = dir.join("in.wav");
+        write_wav(&wav, 4.0);
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let url = rt.block_on(fake_server(Arc::new(Behaviour::default())));
+        let ep: gemini::EndpointFn = Arc::new(move || Ok(Endpoint { url: url.clone(), model_path: "models/t".into(), headers: vec![], label: "fake".into() }));
+        let mut s = Settings::default();
+        s.input_kind = "file".into();
+        s.input_file = wav.display().to_string();
+        s.file_play_source = false;
+        s.output_device = DEV_NONE.into();
+        s.monitor_device = DEV_NONE.into();
+        s.output_dir = dir.display().to_string();
+        s.record_input_wav = true;
+        s.record_output_wav = true;
+        s.rotate_soft_min = 100.0;
+        s.rotate_hard_min = 100.0;
+        let dialogue = Arc::new(Mutex::new(DialogueStore::new(&dir)));
+        let secrets = Arc::new(Secrets::new());
+        let c = Controller::new();
+        let rx = c.take_rx();
+        let mut types = std::collections::HashSet::new();
+        for dirn in ["forward", "reverse"] {
+            s.direction = dirn.into();
+            c.start(s.effective(), dialogue.clone(), secrets.clone(), Some(ep.clone()));
+            let t0 = Instant::now();
+            loop {
+                match rx.recv_timeout(Duration::from_millis(200)) {
+                    Ok(UiEvent::State { running: false }) => break,
+                    Ok(e) => { types.insert(match e { UiEvent::Line { .. } => "line", UiEvent::Metrics(_) => "metrics",
+                        UiEvent::Levels { .. } => "levels", UiEvent::Partial { .. } => "partial", UiEvent::Status(..) => "status",
+                        UiEvent::Log(_) => "log", UiEvent::State { .. } => "state" }); }
+                    Err(_) => {}
+                }
+                assert!(t0.elapsed() < Duration::from_secs(30), "timeout");
+            }
+        }
+        for k in ["line", "metrics", "levels", "partial", "state"] { assert!(types.contains(k), "{types:?}"); }
+        let d = dialogue.lock().unwrap();
+        let folder = d.folder.clone().unwrap();
+        for f in ["dialogue.txt", "dialogue.jsonl", "dialogue.html", "dialogue.md", "translation.srt",
+                  "session01_input_16k.wav", "session02_translation_24k.wav"] {
+            assert!(folder.join(f).exists(), "{f} missing");
+        }
+        let dirs: std::collections::HashSet<_> = d.entries.iter().filter(|e| e.kind != crate::transcript::Kind::Event).map(|e| e.dir.clone()).collect();
+        assert_eq!(dirs.len(), 2, "{dirs:?}");
+        assert_eq!(d.sessions, 2);
+        assert!(d.cost > 0.0);
+        drop(d);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

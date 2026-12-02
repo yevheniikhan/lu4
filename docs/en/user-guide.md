@@ -1,0 +1,398 @@
+# lu4: user guide
+
+Version 0.1 beta · [Українська версія](../uk/user-guide.md)
+
+## Contents
+
+1. [What lu4 is](#1-what-lu4-is)
+2. [Installation](#2-installation)
+3. [The main window](#3-the-main-window)
+4. [Connecting to Google](#4-connecting-to-google)
+5. [Audio: where to listen and where to speak](#5-audio-where-to-listen-and-where-to-speak)
+6. [Recipes for Zoom, Google Meet and Webex](#6-recipes-for-zoom-google-meet-and-webex)
+7. [Reverse translation](#7-reverse-translation)
+8. [Subtitles](#8-subtitles)
+9. [Floating panel](#9-floating-panel)
+10. [Long sessions and connection rotation](#10-long-sessions-and-connection-rotation)
+11. [Cost](#11-cost)
+12. [Saving the dialogue](#12-saving-the-dialogue)
+13. [Log and diagnostic report](#13-log-and-diagnostic-report)
+14. [Troubleshooting](#14-troubleshooting)
+15. [Where files are kept](#15-where-files-are-kept)
+16. [Privacy and security](#16-privacy-and-security)
+
+---
+
+## 1. What lu4 is
+
+lu4 translates live speech from one language into another (English ⇄ Ukrainian by default) using Google's
+**Gemini Live Translate** model. The model receives a stream of audio and almost immediately returns:
+
+- the original text (speech recognition);
+- the translated text;
+- a translated voice.
+
+Latency is usually 1–3 seconds. lu4 adds everything needed for real meetings: device routing, subtitles on top
+of all windows, a floating control panel, uninterrupted sessions longer than ten minutes, and saving and
+exporting the dialogue.
+
+**Requirements:** 64-bit Windows 10 or 11, an internet connection, and either a Gemini API key or a Google Cloud
+project with billing enabled.
+
+## 2. Installation
+
+### Pre-built binary
+
+1. Open [Releases](https://github.com/yevheniikhan/lu4/releases) and download `lu4-<version>-windows-x64.zip`.
+2. Unzip it anywhere, for example `C:\Programs\lu4`.
+3. Run `lu4.exe`. No installer and no administrator rights are needed.
+
+On first launch Windows SmartScreen may say "Windows protected your PC", because the file is not code-signed.
+Click **More info** → **Run anyway**.
+
+The latest build of every code change is available under [Actions](https://github.com/yevheniikhan/lu4/actions):
+open the most recent successful run and download the `lu4-windows-x64` artefact (requires a GitHub sign-in).
+
+### Building from source
+
+See [docs/building.md](../building.md). In short: `git clone`, then `build.bat`.
+
+### Upgrading from earlier versions
+
+lu4 migrates settings from the earlier **Uluelu** and **LiveTranslatorUA** (Python) versions automatically,
+together with keys stored in Windows Credential Manager.
+
+## 3. The main window
+
+![Main window (Ukrainian interface)](../images/main-dark-uk.png)
+
+```
+┌ lu4 0.1 beta │ ▶ Start │ EN → UK │ UK → EN │ Pause  Voice  Subtitles  Panel │ INPUT ▮▮▮▮  SESSION  NEXT ROTATION  DIALOGUE ≈ ┐
+├──────────────────────────────────────────────────────────────────────────────────────────────────────┬──────────┤
+│ TRANSCRIPT  Dialogue_2026-12-02_10-02-11 · 1 session · 12 lines              [+] [↓] [↗] [▭] [×]    │ Settings │ ▣
+│ ORIGINAL EN                              │ TRANSLATION UK                                         │ inspector│ ▣
+│ 10:02:14 EN  Good morning, colleagues…   │ 10:02:14 UK  Доброго ранку, колеги…                    │          │ ▣
+├──────────────────────────────────────────┴────────────────────────────────────────────────────────┴──────────┤
+│ ■ Connected: connection #3        Connection #3 │ Reconnects 2 │ Input buffer 0.2 s │ Voice queue 0.8 s │ UA EN ◐ │
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+**Toolbar**
+
+| Control | What it does |
+|---|---|
+| **Start / Stop** | starts or stops translation (F9). The button turns red while running. |
+| **EN → UK / UK → EN** | translation direction (F8). Forward is blue, reverse is orange; the same colours mark language tags in the transcript and the button on the floating panel. |
+| **Pause** | temporarily stops sending audio (F10); the connection stays open. |
+| **Voice** | turns the translated voice on or off (F11); text and subtitles keep working. |
+| **Subtitles** | shows or hides the subtitle window (Ctrl+L). |
+| **Panel** | shows or hides the floating panel. |
+| **INPUT / OUTPUT** | level meters for incoming audio and the translated voice (green, amber, red, as in audio software). |
+| **SESSION** | duration of the current run. |
+| **NEXT ROTATION** | time until the planned connection swap; amber once lu4 is looking for a pause to swap. |
+| **DIALOGUE ≈** | estimated cost of the whole dialogue in USD. |
+
+**Transcript.** Two columns: original and translation, each sentence with a timestamp and language tag.
+A grey italic phrase with a cursor is still in progress and may be revised by the model. Separators such as
+`EN → UK · 10:02:11` mark the start of a session or a change of direction. Header buttons:
+**new dialogue**, **save as**, **open HTML**, **open folder**, **clear screen**.
+
+**Right-hand rail.** Six icons open the settings inspector: Connection, Audio, Subtitles, Sessions & prices,
+Dialogue, Log. Click the active icon or the cross to close it. Drag the inspector's left edge to resize it.
+Sections collapse when you click their headings.
+
+**Status bar.** Status and error messages, connection number, reconnect count, buffered audio, voice queue
+and the cost of the current session. On the right: interface language **UA / EN** and the theme switch.
+
+## 4. Connecting to Google
+
+Open **Connection** on the rail. It opens automatically on first launch.
+
+### 4.1. Gemini API (AI Studio key): the simplest option
+
+1. Go to [aistudio.google.com/apikey](https://aistudio.google.com/apikey) and create a key.
+2. Enable billing for the key's project. On the free tier the model may be unavailable and Google may use
+   the data you send to improve its models.
+3. Paste the key into **API key** and click **Test connection**.
+
+### 4.2. Google Cloud Agent Platform (Vertex AI)
+
+Google has renamed Vertex AI to **Gemini Enterprise Agent Platform**. This route suits you if you have Google
+Cloud credits or a corporate project. The Live Translate model is available only in the **global** location.
+
+One-off project preparation:
+
+1. In the [Google Cloud Console](https://console.cloud.google.com/), select or create a project and link a
+   billing account.
+2. Enable **Agent Platform API** (`aiplatform.googleapis.com`); the **Enable Agent Platform API** button in lu4
+   opens the right page.
+3. Make sure your account or service account has the **Vertex AI User** role (`roles/aiplatform.user`); see the **IAM** button.
+
+Then choose a sign-in method.
+
+**a) gcloud sign-in (recommended for a personal computer)**
+
+1. Install the [Google Cloud CLI](https://cloud.google.com/sdk/docs/install).
+2. Enter the **Project ID** and click **Sign in with gcloud**. A command window and a browser open for the Google
+   sign-in. lu4 also runs `gcloud auth application-default set-quota-project <project>`.
+3. Click **Test connection**.
+
+The commands lu4 runs for you:
+
+```bat
+gcloud auth application-default login
+gcloud auth application-default set-quota-project YOUR_PROJECT_ID
+```
+
+**b) Service account JSON (for shared or managed computers)**
+
+1. Console: **IAM → Service accounts → Create**, grant *Vertex AI User*.
+2. **Keys → Add key → JSON** and save the file.
+3. In lu4 select the file with **Choose**. The Project ID is read from the file.
+
+**c) Express key**
+
+If you have an Agent Platform express-mode key, paste it into **Express key**. No Project ID is needed.
+
+### 4.3. Model and languages
+
+- **Model:** `gemini-3.5-live-translate-preview`. If Google publishes a new name, type it in the field below the list.
+- **API version:** `auto` works in most cases.
+- **Speaker language / Target language:** the forward pair. The reverse direction simply swaps them.
+- **Repeat speech already in the target language:** when off (default), phrases spoken directly in the target
+  language are not voiced again.
+
+## 5. Audio: where to listen and where to speak
+
+![Audio inspector](../images/audio-dark-en.png)
+
+Open **Audio** on the rail.
+
+### Source (speaker)
+
+| Source type | When to use it |
+|---|---|
+| **Device** | a microphone or a virtual cable (e.g. `CABLE Output`). |
+| **System sound** | everything playing on a chosen Windows output (WASAPI loopback): the easiest way to translate Zoom, YouTube or a webinar without virtual cables. |
+| **File** | WAV, MP3, FLAC, OGG, M4A, AAC: for tests and recordings. You can loop it and listen to the original at the same time. |
+
+Also: **Channel** (L+R, left only, right only) and **Gain** for quiet sources. **Refresh devices** rereads the list
+after you plug in headphones or install a cable.
+
+### Translated voice
+
+- **Main output:** where the translation plays. For meetings this is usually `CABLE Input` (participants hear the
+  translation as your microphone) or your headphones.
+- **Monitor (headphones):** an extra output so you can hear the translation while the main output goes to a cable.
+- **Volume** per output; the wave button plays a test tone.
+- **Max voice lag:** if the translated voice falls further behind than this, older fragments are skipped to catch up.
+
+### Saving and buffering
+
+- **Do not send silence:** audio below the threshold is not sent to Google, which saves tokens. **Hold** sets how
+  many milliseconds after the last sound are still sent, so word endings are not cut.
+- **Reconnect buffer:** how many seconds of audio lu4 keeps during a reconnect so that nothing is lost.
+
+## 6. Recipes for Zoom, Google Meet and Webex
+
+To let participants hear your translation, or to keep meeting audio separate from other sounds, you need a
+virtual audio cable. A free option is [VB-Audio Virtual Cable](https://vb-audio.com/Cable/) (the **VB-Audio Cable**
+button in Audio). After installation Windows shows `CABLE Input` (an output) and `CABLE Output` (an input).
+Restart the computer.
+
+### Recipe A. I am listening to an English meeting and want to hear and read Ukrainian
+
+| Setting | Value |
+|---|---|
+| Source | **System sound**, output: the headphones or speakers Zoom plays on |
+| Main voice output | your headphones |
+| Direction | EN → UK |
+
+Tip: lower the original volume in Zoom, or switch **Voice** off and rely on subtitles.
+
+### Recipe B. I speak Ukrainian and participants should hear English
+
+| Setting | Value |
+|---|---|
+| Source | **Device**: your microphone |
+| Main voice output | `CABLE Input` |
+| Monitor | your headphones (to check the translation) |
+| In Zoom / Meet / Webex | microphone: `CABLE Output` |
+| Direction | UK → EN |
+
+### Recipe C. Two-way conversation in one meeting
+
+Configure the forward direction as in recipe A and the reverse direction as in recipe B (see
+**Reverse translation** below). Switch with **F8** or the floating panel: EN → UK while the other side speaks,
+UK → EN while you speak. Both directions go into the same dialogue.
+
+### Streaming with subtitles (OBS)
+
+Choose the **Chroma key for OBS** subtitle style, add a *Window Capture* source for `lu4 · subtitles` in OBS and
+apply a *Chroma Key* filter with green.
+
+## 7. Reverse translation
+
+**Audio → Reverse translation (F8)** sets separate devices for the UK → EN direction:
+
+- **Source (microphone):** "same as forward" by default;
+- **Translated voice** and **Monitor:** can differ, for example `CABLE Input` for reverse and headphones for forward.
+
+"(same as forward)" means the device chosen for the forward direction is used. Switching direction while running
+restarts the connection within 1–2 seconds; the dialogue continues in the same folder.
+
+## 8. Subtitles
+
+![Subtitle settings, light theme](../images/subtitles-light-en.png)
+
+![Subtitles on top of other windows](../images/subtitles-overlay.png)
+
+The subtitle window is transparent, borderless and always on top, so it shows over full-screen Zoom or a slide show.
+
+**Mouse**
+
+| Action | Result |
+|---|---|
+| Drag | move the window |
+| Mouse wheel | change font size |
+| Double-click | show or hide the original |
+| Right-click | menu: size, width, alignment, position (bottom, top, middle), presets, clear, hide |
+
+**Settings (inspector → Subtitles)**
+
+- **Preset style:** seven thumbnails (classic, cinema, transparent, glass, light, projector, chroma key). Clicking
+  applies a preset; every parameter can then be changed by hand.
+- **Text:** font (any installed Windows font), size, bold, colour, opacity, alignment, lines on screen, line spacing,
+  whether to show the unfinished phrase and whether to dim it.
+- **Outline, shadow and background:** outline width and colour, shadow, background colour and opacity, padding.
+- **Original in subtitles:** show the original above or below the translation, its colour and relative size.
+- **Window and behaviour:** width, quick placement, hide after silence, line timeout, **click-through** (the window
+  ignores the mouse; turn it off to drag the window again).
+- **Sample text** shows an example even when translation is not running.
+
+## 9. Floating panel
+
+A compact bar that stays on top of everything and works when the main window is minimised.
+
+![Floating panel](../images/floating-panel.png)
+
+```
+ ⋮⋮ ■ [ EN → UK ]  ⟳ 7:42   ◷ 0:31:05   USD 1.120 │ [Stop] [Pause] [Voice]
+```
+
+- **Grip** on the left: drag to move; double-click opens the main window; right-click opens a menu where you can hide
+  the rotation timer, duration and cost.
+- **Status light:** green running, amber starting or paused, grey stopped.
+- **Direction button** in the direction colour: click to switch EN → UK / UK → EN.
+- Then, as configured: time to rotation, session duration, dialogue cost.
+- **Start / Stop**, **Pause**, **Voice**.
+
+The panel remembers its position.
+
+## 10. Long sessions and connection rotation
+
+A single Gemini Live connection lasts a limited time (about ten minutes); the server then closes it, sending a
+*GoAway* warning first. To keep the translation flowing, lu4 replaces the connection in advance.
+Settings: **Sessions & prices**.
+
+| Strategy | How it works | When to choose it |
+|---|---|---|
+| **Overlap** (default) | A new connection opens before the old one closes; the old one finishes the last phrase. No gaps. | almost always |
+| **Resume** | The connection is resumed with a session handle, keeping context. A 1–2 s pause is possible. | when shared context across a long talk matters |
+
+- **Soft rotation** (8 min by default): after this, lu4 waits for a natural pause in speech and swaps there.
+- **Hard rotation** (9.3 min by default): the swap happens regardless, even mid-sentence.
+- **Drain old connection:** how many seconds the old connection still delivers results after the swap.
+- **Silence threshold:** what counts as a pause for a soft rotation.
+- **Context compression (sliding window):** lets the server compress the conversation history. If the server
+  rejects it, lu4 turns it off and reconnects automatically.
+
+If the network drops, lu4 reconnects with increasing back-off, buffers incoming audio meanwhile and sends it once
+the connection is back.
+
+## 11. Cost
+
+lu4 estimates cost from seconds of audio: **tokens per second** × duration × **price per 1M tokens**
+(separately for input and output audio). The defaults in **Sessions & prices** match Google's price list at release
+time; check current prices on [Gemini API pricing](https://ai.google.dev/gemini-api/docs/pricing) or the Agent
+Platform price list and adjust if needed. Below the fields you see the estimated cost of one hour of continuous
+translation.
+
+This is an estimate: Google billing shows the exact amount. To save money, enable **Do not send silence**.
+
+## 12. Saving the dialogue
+
+A dialogue is created on the first run and saved in `Documents\lu4\Dialogue_YYYY-MM-DD_HH-MM-SS`
+(change the folder in **Dialogue**).
+
+| File | When it appears | Content |
+|---|---|---|
+| `dialogue.txt` | immediately, written live | `[time] language text` |
+| `dialogue.jsonl` | immediately, written live | one JSON record per line, for processing by other tools |
+| `dialogue.html` | after stopping | a printable "original · translation" table with times and direction |
+| `dialogue.md` | after stopping | the same table in Markdown |
+| `original.srt`, `translation.srt` | after stopping | timed subtitles, e.g. for a meeting recording |
+| `dialogue.csv` | after stopping, if enabled | for Excel |
+| `sessionNN_input_16k.wav` | if enabled | incoming audio |
+| `sessionNN_translation_24k.wav` | if enabled | translated voice |
+
+Several runs (after a coffee break or a change of direction) are added to the same dialogue. Click
+**New dialogue** ("+" in the transcript header) to start a new one. **Save as…** exports the current dialogue
+to a format and location of your choice.
+
+A `dialogue.jsonl` line:
+
+```json
+{"kind":"translation","lang":"uk","text":"Доброго ранку, колеги.","start":1764669734.2,"end":1764669736.9,"dir":"en>uk"}
+```
+
+`kind` is `original`, `translation` or `event`; `start` and `end` are Unix time in seconds.
+
+## 13. Log and diagnostic report
+
+**Log** shows technical events: connections, rotations, server errors.
+
+- **Report for Claude** collects system details, settings (without keys), recent events and the last 500 lines of
+  the log file, saves them to a file and copies them to the clipboard. Paste the report into a chat to get help.
+- **Verbose log** adds internal detail, useful when tracking down a fault.
+- API keys, access tokens and passwords are replaced with `***` in logs and reports.
+
+## 14. Troubleshooting
+
+| Symptom | Likely cause and fix |
+|---|---|
+| `HTTP 404` when testing | wrong model name or API version. Restore `gemini-3.5-live-translate-preview` and `auto`. For Agent Platform the location must be `global`. |
+| `HTTP 401` / `403` | invalid key, billing disabled, Agent Platform API not enabled or *Vertex AI User* role missing. For gcloud, run **Sign in with gcloud** again. |
+| `HTTP 429` | quota or rate limit exhausted. Wait or raise the quota in the Console. |
+| Test passes but no text appears | no input audio: watch the **INPUT** meter, choose another source or raise **Gain**. If no audio arrives for more than 10 seconds, lu4 warns you in the status bar. |
+| Reverse translation does not hear me | in **Reverse translation** the source should be "(same as forward)" or your microphone, not `CABLE Output`. |
+| Participants hear an echo or themselves | the main voice output and the source must not be the same cable. |
+| The translated voice drifts further behind | lower **Max voice lag**, or switch **Voice** off and read subtitles. |
+| Subtitles cannot be dragged | is **Click-through** on? The window then ignores the mouse. |
+| Subtitles went off screen | subtitle menu (right-click) or the inspector: **Position → Bottom**. |
+| Missing or garbled characters in subtitles | pick another font, for example *Segoe UI* or *Arial*. |
+| SmartScreen blocks the app | **More info → Run anyway**: the file is not code-signed. |
+| A short gap every ~10 minutes | check that the strategy is **Overlap**; the log should mention a rotation. |
+
+If the problem persists, click **Log → Report for Claude** and send the report.
+
+## 15. Where files are kept
+
+| What | Path |
+|---|---|
+| Settings | `%APPDATA%\lu4\settings.json` |
+| Logs and reports | `%APPDATA%\lu4\logs\` (`app.log`, up to 5 files of 5 MB) |
+| Keys | Windows Credential Manager, service `lu4` (fallback `%APPDATA%\lu4\secrets.json`) |
+| Dialogues | `Documents\lu4\` (configurable) |
+
+To reset everything, close lu4 and delete `%APPDATA%\lu4`.
+
+The key can also come from the `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) environment variable when the field is empty.
+
+## 16. Privacy and security
+
+- Audio and text go only to Google: the Gemini API or your own Google Cloud project. On the Gemini API free tier
+  Google may use data to improve its models; on the paid tier and on Agent Platform it does not (see Google's terms).
+- lu4 has no servers of its own, no analytics and no telemetry.
+- Dialogues and recordings stay on your computer.
+- Tell participants and get their consent before recording audio or translating a conversation.
