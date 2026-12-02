@@ -28,6 +28,9 @@ fn main() -> eframe::Result<()> {
             .with_inner_size([w, h])
             .with_min_inner_size([960.0, 640.0])
             .with_icon(Arc::new(ui::app_icon())),
+        // три вікна (головне, субтитри, панель) малюються в одному потоці; з vsync кожне чекало б
+        // на кадр монітора по черзі, і інтерфейс «підвисав». egui і так малює лише за потреби.
+        vsync: false,
         ..Default::default()
     };
     let sh = shared.clone();

@@ -38,7 +38,7 @@ pub struct Controller {
     stop: Arc<AtomicBool>,
     pub paused: Arc<AtomicBool>,
     pub voice: Arc<AtomicBool>,
-    pub volumes: Arc<Mutex<(f32, f32)>>,
+    pub volumes: Arc<Mutex<Volumes>>,
     pub repaint: Arc<Mutex<Option<egui::Context>>>,
 }
 
@@ -51,7 +51,7 @@ impl Controller {
             stop: Arc::new(AtomicBool::new(false)),
             paused: Arc::new(AtomicBool::new(false)),
             voice: Arc::new(AtomicBool::new(true)),
-            volumes: Arc::new(Mutex::new((1.0, 0.7))),
+            volumes: Arc::new(Mutex::new(Volumes::default())),
             repaint: Arc::new(Mutex::new(None)),
         }
     }
@@ -90,7 +90,7 @@ impl Controller {
         self.stop.store(false, Ordering::Relaxed);
         self.paused.store(false, Ordering::Relaxed);
         self.voice.store(s.voice_enabled, Ordering::Relaxed);
-        *self.volumes.lock().unwrap() = (s.output_volume, s.monitor_volume);
+        *self.volumes.lock().unwrap() = Volumes::from(&s);
         let sess = Session {
             s, dialogue, secrets, endpoint,
             tx: self.tx.clone(),
@@ -125,6 +125,30 @@ impl Controller {
     }
 }
 
+/// Гучності, які можна змінювати під час роботи.
+#[derive(Clone, Copy, Debug)]
+pub struct Volumes {
+    pub out: f32,
+    pub monitor: f32,
+    pub vmic: f32,
+    pub own: f32,
+    pub own_reverse: f32,
+    pub duck: bool,
+}
+
+impl Default for Volumes {
+    fn default() -> Self {
+        Volumes { out: 1.0, monitor: 0.7, vmic: 1.0, own: 1.0, own_reverse: 0.0, duck: true }
+    }
+}
+
+impl From<&Settings> for Volumes {
+    fn from(s: &Settings) -> Self {
+        Volumes { out: s.output_volume, monitor: s.monitor_volume, vmic: s.vmic_volume, own: s.vmic_own_volume,
+                  own_reverse: s.vmic_own_reverse, duck: s.vmic_duck }
+    }
+}
+
 struct Session {
     s: Settings,
     dialogue: Arc<Mutex<DialogueStore>>,
@@ -134,7 +158,7 @@ struct Session {
     stop: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,
     voice: Arc<AtomicBool>,
-    volumes: Arc<Mutex<(f32, f32)>>,
+    volumes: Arc<Mutex<Volumes>>,
     repaint: Arc<Mutex<Option<egui::Context>>>,
 }
 
@@ -169,6 +193,7 @@ impl Session {
         // ---------- виходи
         let mut streams: Vec<cpal::Stream> = Vec::new();
         let mut players: Vec<Player> = Vec::new();
+        let mut extra_inputs: Vec<cpal::Stream> = Vec::new();
         for (dev, vol, name) in [(&s.output_device, s.output_volume, "out"), (&s.monitor_device, s.monitor_volume, "monitor")] {
             if dev == DEV_NONE || dev == DEV_SAME {
                 continue;
@@ -180,6 +205,50 @@ impl Session {
                     players.push(p);
                 }
                 Err(e) => self.ui(UiEvent::Status(format!("{name}: {e}"), Level::Warn)),
+            }
+        }
+        // ---------- віртуальний мікрофон
+        let mut own_player: Option<Player> = None;
+        if s.vmic_enabled {
+            let outputs = audio::list_output_devices();
+            let dev = if s.vmic_device.trim().is_empty() { audio::find_virtual_cable(&outputs) } else { Some(s.vmic_device.clone()) };
+            match dev {
+                None => self.ui(UiEvent::Status(t("vmic.no_cable").into(), Level::Warn)),
+                Some(dev) => {
+                    let route = s.vmic_route == "both" || s.is_reverse();
+                    let same_as_out = players.iter().any(|p| p.0.name == "out" && p.0.device_name == dev);
+                    if route && !same_as_out {
+                        match audio::start_player(&dev, s.vmic_volume, s.max_voice_backlog_s, "vmic") {
+                            Ok((st, p)) => {
+                                self.ui(UiEvent::Log(format!("vmic: {}, {} Hz", p.0.device_name, p.0.rate)));
+                                streams.push(st);
+                                players.push(p);
+                            }
+                            Err(e) => self.ui(UiEvent::Status(format!("vmic: {e}"), Level::Warn)),
+                        }
+                    }
+                    if s.vmic_own_voice {
+                        // мій живий голос: окремий захват мікрофона → той самий кабель (WASAPI змішує потоки)
+                        match audio::start_player(&dev, s.vmic_own_volume, 0.3, "vmic_own") {
+                            Ok((st, p)) => {
+                                let feed = p.clone();
+                                let sink: audio::ChunkSink = Arc::new(move |c| { feed.feed_pcm16(&c.pcm, 16000); });
+                                let mic = if s.vmic_own_device == DEV_SAME { DEV_DEFAULT.to_string() } else { s.vmic_own_device.clone() };
+                                match audio::start_input(&mic, false, "mix", 0.0, sink) {
+                                    Ok((ist, name)) => {
+                                        self.ui(UiEvent::Log(format!("vmic_own: {name} → {}", p.0.device_name)));
+                                        streams.push(st);
+                                        extra_inputs.push(ist);
+                                        own_player = Some(p);
+                                    }
+                                    Err(e) => self.ui(UiEvent::Status(format!("vmic mic: {e}"), Level::Warn)),
+                                }
+                            }
+                            Err(e) => self.ui(UiEvent::Status(format!("vmic: {e}"), Level::Warn)),
+                        }
+                    }
+                    self.ui(UiEvent::Status(tf("vmic.active", &[&dev.replace("Input", "Output")]), Level::Ok));
+                }
             }
         }
         // ---------- діалог і записи
@@ -317,8 +386,17 @@ impl Session {
                         let p = asm[i].preview();
                         if p != last_preview[i] { last_preview[i] = p.clone(); self.ui(UiEvent::Partial { ch, text: p }); }
                     }
-                    let (ov, mv) = *self.volumes.lock().unwrap();
-                    for p in &players { p.set_volume(if p.0.name == "out" { ov } else { mv }); }
+                    let v = *self.volumes.lock().unwrap();
+                    for p in &players {
+                        p.set_volume(match p.0.name.as_str() { "out" => v.out, "vmic" => v.vmic, _ => v.monitor });
+                    }
+                    if let Some(own) = &own_player {
+                        let paused = self.paused.load(Ordering::Relaxed);
+                        let mut g = if s.is_reverse() && !paused { v.own * v.own_reverse } else { v.own };
+                        let tr_playing = players.iter().any(|p| (p.0.name == "vmic" || p.0.name == "out") && p.level_db() > -45.0);
+                        if v.duck && tr_playing && !paused { g *= 0.25; }
+                        own.set_volume(g);
+                    }
                     if !self.voice.load(Ordering::Relaxed) { for p in &players { p.clear(); } }
                     let out_db = players.iter().map(|p| p.level_db()).fold(-120.0f32, f32::max);
                     self.ui(UiEvent::Levels { input: in_level, output: out_db });
@@ -377,6 +455,7 @@ impl Session {
             finish_lines(&self, ch, lines);
             self.ui(UiEvent::Partial { ch, text: String::new() });
         }
+        drop(extra_inputs);
         drop(streams);
         for r in [&rec_in, &rec_out].into_iter().flatten() {
             r.close();
