@@ -55,6 +55,7 @@
 | [User guide (EN)](docs/en/user-guide.md) | the same in English |
 | [Architecture (EN)](docs/architecture.md) | протокол Gemini Live, ротація сесій, потоки, формати даних |
 | [Building from source (EN)](docs/building.md) | збирання з вихідного коду, CI, випуски |
+| [lu4 як сервіс (UA)](docs/uk/remote-service.md) | перекладачі-вузли в Zoom (Docker), панель керування з телефона на Cloudflare |
 | [CHANGELOG](CHANGELOG.md) | історія версій |
 
 ## Гарячі клавіші

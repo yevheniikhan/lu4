@@ -1,0 +1,57 @@
+name: Node image
+
+# Образ вузла-перекладача (Zoom + lu4-node + агент) → ghcr.io/<owner>/lu4-node
+on:
+  push:
+    branches: [main]
+    paths: ["node/**", "src/**", "Cargo.toml", "Cargo.lock", ".github/workflows/node.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  check:
+    name: Linux tests (headless) + hub typecheck
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config
+      - run: cargo test --no-default-features --lib --bin lu4-node
+      - run: python3 -m py_compile node/agent.py && bash -n node/start-node.sh
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: cd hub && npm ci && npx tsc -p . && node --check public/app.js
+
+  image:
+    name: Build and push lu4-node
+    needs: check
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: name
+        run: echo "image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/lu4-node" >> "$GITHUB_OUTPUT"
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: node/Dockerfile
+          platforms: linux/amd64
+          push: true
+          tags: |
+            ${{ steps.name.outputs.image }}:latest
+            ${{ steps.name.outputs.image }}:${{ github.sha }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.description=lu4 interpreter node (Zoom + lu4-node + agent)
+            org.opencontainers.image.licenses=MIT
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

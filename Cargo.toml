@@ -1,6 +1,6 @@
 [package]
 name = "lu4"
-version = "0.1.4-beta"
+version = "0.2.0-beta"
 edition = "2021"
 description = "lu4: live EN<->UK speech translation with Gemini Live Translate"
 repository = "https://github.com/yevheniikhan/lu4"
@@ -8,12 +8,26 @@ build = "build.rs"
 license = "MIT"
 authors = ["Yevhenii Khan <18194838+yevheniikhan@users.noreply.github.com>"]
 
+[lib]
+name = "lu4"
+path = "src/lib.rs"
+
 [[bin]]
 name = "lu4"
 path = "src/main.rs"
+required-features = ["gui"]
+
+[[bin]]
+name = "lu4-node"
+path = "src/bin/lu4-node.rs"
+
+[features]
+default = ["gui"]
+# вікна (egui/eframe) і системні діалоги; lu4-node збирається без них: --no-default-features
+gui = ["dep:eframe", "dep:rfd"]
 
 [dependencies]
-eframe = { version = "=0.31.1", default-features = false, features = ["glow", "default_fonts", "x11", "wayland"] }
+eframe = { version = "=0.31.1", optional = true, default-features = false, features = ["glow", "default_fonts", "x11", "wayland"] }
 egui = "=0.31.1"
 cpal = "=0.15.3"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "net"] }
@@ -32,7 +46,7 @@ hound = "3.5"
 ureq = { version = "=2.12.1", default-features = false, features = ["json", "native-tls"] }
 rsa = { version = "=0.9.8", features = ["sha2"] }
 sha2 = "0.10"
-rfd = { version = "=0.15.3", default-features = false, features = ["xdg-portal", "tokio"] }
+rfd = { version = "=0.15.3", optional = true, default-features = false, features = ["xdg-portal", "tokio"] }
 open = "5"
 html-escape = "0.2"
 

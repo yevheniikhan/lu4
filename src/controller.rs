@@ -163,7 +163,7 @@ struct Session {
 }
 
 enum InputHandle {
-    Stream(#[allow(dead_code)] cpal::Stream),
+    Stream(#[allow(dead_code)] audio::AudioStream),
     File(FileInput),
 }
 
@@ -191,9 +191,9 @@ impl Session {
         log::info!("СТАРТ сесії {} → {}, спосіб {}, вхід {}:{}", s.source_lang, s.target_lang, s.backend, s.input_kind,
                    if s.input_kind == "file" { &s.input_file } else if s.input_kind == "loopback" { &s.loopback_device } else { &s.input_device });
         // ---------- виходи
-        let mut streams: Vec<cpal::Stream> = Vec::new();
+        let mut streams: Vec<audio::AudioStream> = Vec::new();
         let mut players: Vec<Player> = Vec::new();
-        let mut extra_inputs: Vec<cpal::Stream> = Vec::new();
+        let mut extra_inputs: Vec<audio::AudioStream> = Vec::new();
         for (dev, vol, name) in [(&s.output_device, s.output_volume, "out"), (&s.monitor_device, s.monitor_volume, "monitor")] {
             if dev == DEV_NONE || dev == DEV_SAME {
                 continue;

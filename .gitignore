@@ -2,3 +2,4 @@
 /dist
 *.exe
 !docs/**
+__pycache__/

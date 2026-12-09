@@ -1,15 +1,7 @@
 //! lu4: синхронний переклад мовлення EN⇄UK через Gemini Live Translate.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
-mod audio;
-mod config;
-mod controller;
-mod gemini;
-mod i18n;
-mod logging;
-mod secrets;
-mod transcript;
-mod ui;
+use lu4::{config, i18n, logging, ui};
 
 use std::sync::Arc;
 

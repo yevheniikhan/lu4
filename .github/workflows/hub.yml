@@ -1,0 +1,39 @@
+name: Deploy hub
+
+# Розгортання панелі (lu4-hub) і шлюзу вузлів (lu4-gw) у Cloudflare Workers. Лише вручну.
+# Потрібно в Settings → Secrets and variables → Actions:
+#   секрети: CLOUDFLARE_API_TOKEN (шаблон "Edit Cloudflare Workers"), CLOUDFLARE_ACCOUNT_ID, MASTER_KEY
+#   змінні:  OWNER_EMAILS, ACCESS_TEAM, ACCESS_AUD, GATEWAY_URL
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-24.04
+    environment: production
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    defaults:
+      run:
+        working-directory: hub
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm ci && npx tsc -p .
+      - name: Deploy lu4-hub
+        run: >
+          npx wrangler deploy -c wrangler.toml
+          --var "OWNER_EMAILS:${{ vars.OWNER_EMAILS }}"
+          --var "ACCESS_TEAM:${{ vars.ACCESS_TEAM }}"
+          --var "ACCESS_AUD:${{ vars.ACCESS_AUD }}"
+          --var "GATEWAY_URL:${{ vars.GATEWAY_URL }}"
+      - name: Master key (лише якщо задано)
+        env: { MASTER_KEY: "${{ secrets.MASTER_KEY }}" }
+        run: if [ -n "$MASTER_KEY" ]; then printf '%s' "$MASTER_KEY" | npx wrangler secret put MASTER_KEY -c wrangler.toml; fi
+      - name: Deploy lu4-gw
+        run: npx wrangler deploy -c wrangler.gw.toml

@@ -1,0 +1,28 @@
+# lu4-node: Zoom (Linux) + lu4-node + агент у одному контейнері без графічного екрана.
+# Збирається в CI: docker build -f node/Dockerfile .
+FROM rust:1-bookworm AS build
+RUN apt-get update && apt-get install -y --no-install-recommends libasound2-dev pkg-config && rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+COPY Cargo.toml Cargo.lock build.rs ./
+COPY src ./src
+COPY assets ./assets
+RUN cargo build --release --no-default-features --bin lu4-node
+
+FROM ubuntu:24.04
+# ZOOM_DEB=none збирає образ без Zoom (лише для перевірки звуку, екрана й агента)
+ARG ZOOM_DEB=https://zoom.us/client/latest/zoom_amd64.deb
+ENV DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8 TZ=Europe/Kyiv DISPLAY=:99
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      ca-certificates curl tini xvfb openbox x11vnc pulseaudio pulseaudio-utils \
+      python3 python3-websockets dbus-x11 procps fonts-dejavu fonts-noto-core libasound2t64 libssl3t64 \
+    && if [ "$ZOOM_DEB" != "none" ]; then curl -fsSL -o /tmp/zoom.deb "$ZOOM_DEB" \
+         && apt-get install -y --no-install-recommends /tmp/zoom.deb && rm -f /tmp/zoom.deb; fi \
+    && rm -rf /var/lib/apt/lists/*
+RUN useradd -m -u 1000 -s /bin/bash lu4
+COPY --from=build /src/target/release/lu4-node /opt/lu4/lu4-node
+COPY node/agent.py node/start-node.sh /opt/lu4/
+RUN chmod 755 /opt/lu4/*
+USER lu4
+WORKDIR /home/lu4
+VOLUME /home/lu4
+ENTRYPOINT ["/usr/bin/tini", "--", "/opt/lu4/start-node.sh"]

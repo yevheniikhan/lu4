@@ -1,0 +1,22 @@
+{
+  "name": "lu4-hub",
+  "version": "0.2.0",
+  "description": "lu4 hub: control panel and node gateway on Cloudflare Workers",
+  "scripts": {
+    "check": "tsc -p . && node --check public/app.js",
+    "dev": "wrangler dev -c wrangler.toml",
+    "dev:gw": "wrangler dev -c wrangler.gw.toml --port 8788",
+    "deploy": "wrangler deploy -c wrangler.toml && wrangler deploy -c wrangler.gw.toml"
+  },
+  "author": "Yevhenii Khan",
+  "license": "MIT",
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261208.1",
+    "typescript": "^7.0.2",
+    "wrangler": "^4.172.1"
+  },
+  "dependencies": {
+    "@novnc/novnc": "^1.7.0"
+  },
+  "private": true
+}

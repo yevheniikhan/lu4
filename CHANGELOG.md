@@ -5,6 +5,23 @@ All notable changes to lu4 are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0-beta] - 2026-12-09
+
+### Added
+- Remote interpreter service (see `docs/uk/remote-service.md`):
+  - `lu4-node`, a headless build of the translation engine driven by JSON lines on stdin/stdout
+    (`cargo build --no-default-features --bin lu4-node`).
+  - PulseAudio devices in the engine: `pulse:<sink or source>` as input or output (via `parec`/`pacat`).
+  - Node image `ghcr.io/yevheniikhan/lu4-node`: Zoom for Linux, Xvfb, PulseAudio wiring, VNC on localhost only,
+    and an agent that connects out to the hub and accepts a fixed set of commands.
+  - Hub on Cloudflare Workers (`hub/`): mobile control panel behind Cloudflare Access, roles, audit log,
+    write-only encrypted secrets, interpreter management, Docker Cloud Sandboxes launch, OpenMail mailboxes
+    and login codes, TOTP, live transcript and meters, node screen via noVNC.
+  - CI: Linux headless tests, node image build and push, manual hub deployment.
+
+### Changed
+- The crate is now a library plus two binaries (`lu4` with the `gui` feature, `lu4-node` without it).
+
 ## [0.1.4-beta] - 2026-12-02
 
 ### Fixed

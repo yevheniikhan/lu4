@@ -8,6 +8,8 @@ pub const VERTEX_KEY: &str = "vertex_api_key";
 
 pub struct Secrets {
     cache: Mutex<HashMap<String, String>>,
+    /// Лише пам'ять: нічого не читається з диска чи сховища ОС і нічого туди не пишеться (lu4-node).
+    memory_only: bool,
 }
 
 fn env_fallback(name: &str) -> Option<String> {
@@ -31,7 +33,15 @@ const LEGACY_SERVICES: &[&str] = &["Uluelu", "LiveTranslatorUA"];
 
 impl Secrets {
     pub fn new() -> Self {
-        Self { cache: Mutex::new(HashMap::new()) }
+        Self { cache: Mutex::new(HashMap::new()), memory_only: false }
+    }
+
+    /// Секрети, передані ззовні (хабом), живуть лише в пам'яті процесу.
+    pub fn in_memory(values: HashMap<String, String>) -> Self {
+        for v in values.values() {
+            crate::logging::register_secret(v);
+        }
+        Self { cache: Mutex::new(values), memory_only: true }
     }
 
     #[allow(dead_code)]
@@ -42,6 +52,9 @@ impl Secrets {
     pub fn get(&self, name: &str) -> String {
         if let Some(v) = self.cache.lock().unwrap().get(name) {
             return v.clone();
+        }
+        if self.memory_only {
+            return String::new();
         }
         let mut val = keyring::Entry::new(APP_NAME, name).ok().and_then(|e| e.get_password().ok()).unwrap_or_default();
         if val.is_empty() {
@@ -70,6 +83,9 @@ impl Secrets {
         let value = value.trim().to_string();
         crate::logging::register_secret(&value);
         self.cache.lock().unwrap().insert(name.to_string(), value.clone());
+        if self.memory_only {
+            return;
+        }
         let stored = keyring::Entry::new(APP_NAME, name).ok().map(|e| {
             if value.is_empty() { e.delete_credential().is_ok() } else { e.set_password(&value).is_ok() }
         }).unwrap_or(false);

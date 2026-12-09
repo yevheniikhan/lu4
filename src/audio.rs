@@ -227,7 +227,10 @@ where
 
 /// Захоплення з пристрою запису. loopback=true: запис того, що грає на пристрої виводу (WASAPI loopback).
 pub fn start_input(name: &str, loopback: bool, channel_mode: &str, gain_db: f32, sink: ChunkSink)
-    -> Result<(cpal::Stream, String), String> {
+    -> Result<(AudioStream, String), String> {
+    if let Some(src) = pulse_name(name) {
+        return start_pulse_input(src, channel_mode, gain_db, sink);
+    }
     let dev = find_device(name, loopback)?;
     let dname = dev.name().unwrap_or_default();
     let sc = if loopback { dev.default_output_config() } else { dev.default_input_config() }.map_err(|e| e.to_string())?;
@@ -245,7 +248,121 @@ pub fn start_input(name: &str, loopback: bool, channel_mode: &str, gain_db: f32,
     }?;
     stream.play().map_err(|e| e.to_string())?;
     log::info!("Вхід: {dname} ({} Гц, {} кан., {:?}, loopback={loopback})", cfg.sample_rate.0, cfg.channels, sc.sample_format());
-    Ok((stream, dname))
+    Ok((AudioStream::Cpal(stream), dname))
+}
+
+// ------------------------------------------------------------------ PulseAudio через parec / pacat
+/// Потік звуку: пристрій cpal або процес PulseAudio (для роботи без графічного середовища, у Docker).
+pub enum AudioStream {
+    Cpal(#[allow(dead_code)] cpal::Stream),
+    Pipe(#[allow(dead_code)] PipeHandle),
+}
+
+/// Тримає процес parec/pacat; при знищенні зупиняє його.
+pub struct PipeHandle {
+    child: Option<std::process::Child>,
+    stop: Arc<AtomicBool>,
+}
+
+impl Drop for PipeHandle {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(mut c) = self.child.take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    }
+}
+
+/// Назви виду «pulse:<джерело або приймач>» означають PulseAudio.
+pub fn pulse_name(name: &str) -> Option<&str> {
+    name.strip_prefix("pulse:").map(|n| n.trim()).filter(|n| !n.is_empty())
+}
+
+const PULSE_RATE: u32 = 48_000;
+
+fn start_pulse_input(source: &str, channel_mode: &str, gain_db: f32, sink: ChunkSink) -> Result<(AudioStream, String), String> {
+    use std::io::Read;
+    let mut child = std::process::Command::new("parec")
+        .args([&format!("--device={source}"), "--format=float32le", &format!("--rate={PULSE_RATE}"), "--channels=1",
+               "--latency-msec=40", "--client-name=lu4", "--stream-name=lu4-input"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| format!("parec: {e}"))?;
+    let mut out = child.stdout.take().ok_or("parec: no stdout")?;
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop2 = stop.clone();
+    let mut proc_ = InputProcessor::new(PULSE_RATE, 1, channel_mode, gain_db, sink);
+    std::thread::Builder::new().name("pulse-input".into()).spawn(move || {
+        let mut buf = vec![0u8; 4 * 960];
+        let mut carry: Vec<u8> = Vec::new();
+        while !stop2.load(Ordering::Relaxed) {
+            match out.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    carry.extend_from_slice(&buf[..n]);
+                    let whole = carry.len() / 4 * 4;
+                    let samples: Vec<f32> = carry[..whole].chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+                    carry.drain(..whole);
+                    proc_.push_interleaved(&samples);
+                }
+            }
+        }
+    }).map_err(|e| e.to_string())?;
+    log::info!("Вхід: PulseAudio «{source}» ({PULSE_RATE} Гц)");
+    Ok((AudioStream::Pipe(PipeHandle { child: Some(child), stop }), format!("pulse:{source}")))
+}
+
+fn start_pulse_player(sink_name: &str, volume: f32, max_backlog_s: f32, name: &str) -> Result<(AudioStream, Player), String> {
+    use std::io::Write;
+    let mut child = std::process::Command::new("pacat")
+        .args(["--playback", &format!("--device={sink_name}"), "--format=float32le", &format!("--rate={PULSE_RATE}"),
+               "--channels=1", "--latency-msec=60", "--client-name=lu4", &format!("--stream-name=lu4-{name}")])
+        .stdin(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| format!("pacat: {e}"))?;
+    let mut input = child.stdin.take().ok_or("pacat: no stdin")?;
+    let sh = Arc::new(PlayerShared {
+        q: Mutex::new(VecDeque::new()),
+        resamplers: Mutex::new(Vec::new()),
+        volume: AtomicU32::new(volume.to_bits()),
+        level: AtomicU32::new((-120.0f32).to_bits()),
+        rate: PULSE_RATE,
+        max_backlog_s,
+        dropped_ms: AtomicU64::new(0),
+        device_name: format!("pulse:{sink_name}"),
+        name: name.to_string(),
+    });
+    let stop = Arc::new(AtomicBool::new(false));
+    let (sh2, stop2) = (sh.clone(), stop.clone());
+    std::thread::Builder::new().name("pulse-output".into()).spawn(move || {
+        // 20 мс на блок; запис блокується, коли буфер PulseAudio повний, тож темп задає сам PulseAudio.
+        let frames = (PULSE_RATE / 50) as usize;
+        let mut bytes = Vec::with_capacity(frames * 4);
+        while !stop2.load(Ordering::Relaxed) {
+            let vol = f32::from_bits(sh2.volume.load(Ordering::Relaxed));
+            let mut sum = 0.0f64;
+            let mut got = 0usize;
+            bytes.clear();
+            {
+                let mut q = sh2.q.lock().unwrap();
+                for _ in 0..frames {
+                    let v = match q.pop_front() { Some(x) => { got += 1; x * vol } None => 0.0 };
+                    sum += (v * v) as f64;
+                    bytes.extend_from_slice(&v.to_le_bytes());
+                }
+            }
+            let db = if got == 0 { -120.0 } else { (10.0 * (sum / frames as f64).max(1e-12).log10()) as f32 };
+            sh2.level.store(db.to_bits(), Ordering::Relaxed);
+            if input.write_all(&bytes).is_err() {
+                break;
+            }
+        }
+    }).map_err(|e| e.to_string())?;
+    log::info!("Вихід «{name}»: PulseAudio «{sink_name}» ({PULSE_RATE} Гц)");
+    Ok((AudioStream::Pipe(PipeHandle { child: Some(child), stop }), Player(sh)))
 }
 
 // ------------------------------------------------------------------ відтворення
@@ -344,7 +461,10 @@ where
     ).map_err(|e| e.to_string())
 }
 
-pub fn start_player(device: &str, volume: f32, max_backlog_s: f32, name: &str) -> Result<(cpal::Stream, Player), String> {
+pub fn start_player(device: &str, volume: f32, max_backlog_s: f32, name: &str) -> Result<(AudioStream, Player), String> {
+    if let Some(sink) = pulse_name(device) {
+        return start_pulse_player(sink, volume, max_backlog_s, name);
+    }
     let dev = find_device(device, true)?;
     let dname = dev.name().unwrap_or_default();
     let sc = dev.default_output_config().map_err(|e| e.to_string())?;
@@ -370,7 +490,7 @@ pub fn start_player(device: &str, volume: f32, max_backlog_s: f32, name: &str) -
     }?;
     stream.play().map_err(|e| e.to_string())?;
     log::info!("Вихід «{name}»: {dname} ({} Гц, {} кан.)", cfg.sample_rate.0, cfg.channels);
-    Ok((stream, Player(sh)))
+    Ok((AudioStream::Cpal(stream), Player(sh)))
 }
 
 /// Тестовий сигнал 660 Гц, 1 с (у власному потоці).
@@ -538,6 +658,27 @@ impl WavRecorder {
 
 #[cfg(test)]
 mod tests {
+    /// Перевірка шляху PulseAudio (потрібен запущений pulseaudio з приймачем lu4_test): LU4_PULSE_TEST=1 cargo test pulse_roundtrip
+    #[test]
+    fn pulse_roundtrip() {
+        if std::env::var("LU4_PULSE_TEST").is_err() {
+            return;
+        }
+        let got = Arc::new(Mutex::new(Vec::<f32>::new()));
+        let g2 = got.clone();
+        let sink: ChunkSink = Arc::new(move |c: AudioChunk| { g2.lock().unwrap().push(c.level_db); });
+        let (_in, name) = start_input("pulse:lu4_test.monitor", false, "mix", 0.0, sink).unwrap();
+        assert_eq!(name, "pulse:lu4_test.monitor");
+        let (_out, p) = start_player("pulse:lu4_test", 1.0, 5.0, "t").unwrap();
+        let tone: Vec<f32> = (0..48000).map(|i| 0.5 * (i as f32 * 0.05).sin()).collect();
+        p.feed_f32(&tone, 48000);
+        std::thread::sleep(Duration::from_millis(1500));
+        let v = got.lock().unwrap().clone();
+        let loud = v.iter().filter(|db| **db > -30.0).count();
+        assert!(loud >= 3, "captured levels: {v:?}");
+        assert!(p.level_db() < -60.0, "player should be idle after the tone");
+    }
+
     #[test]
     fn virtual_cable_detection() {
         let outs = vec!["Speakers (Realtek)".to_string(), "CABLE Input (VB-Audio Virtual Cable)".to_string()];
