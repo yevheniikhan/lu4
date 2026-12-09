@@ -227,8 +227,18 @@ pub fn build_endpoint(s: &Settings, secrets: &Secrets) -> Result<Endpoint, Engin
 }
 
 // ================================================================== протокол
+/// Необов'язкові частини setup, що впливають на сам переклад.
+#[derive(Clone, Copy, Default)]
+pub struct Guidance<'a> {
+    /// systemInstruction: контекст, регістр, глосарій. Задається лише на старті сесії.
+    pub instruction: Option<&'a str>,
+    /// Готовий голос (speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName); None = відтворення голосу мовця.
+    pub voice: Option<&'a str>,
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn setup_message(model_path: &str, target: &str, echo: bool, compression: bool, trigger_tokens: u64,
-                     resumption: bool, handle: Option<&str>) -> String {
+                     resumption: bool, handle: Option<&str>, guide: Guidance) -> String {
     let mut setup = json!({
         "model": model_path,
         "generationConfig": {
@@ -247,6 +257,12 @@ pub fn setup_message(model_path: &str, target: &str, echo: bool, compression: bo
     }
     if resumption {
         setup["sessionResumption"] = match handle { Some(h) => json!({"handle": h}), None => json!({}) };
+    }
+    if let Some(text) = guide.instruction.filter(|t| !t.trim().is_empty()) {
+        setup["systemInstruction"] = json!({"parts": [{"text": text}]});
+    }
+    if let Some(v) = guide.voice.filter(|v| !v.trim().is_empty()) {
+        setup["generationConfig"]["speechConfig"] = json!({"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": v.trim()}}});
     }
     json!({"setup": setup}).to_string()
 }
@@ -564,6 +580,9 @@ pub struct Engine {
     pub ctx: Ctx,
     use_compression: bool,
     use_resumption: bool,
+    /// Інструкція й голос; вимикаються, якщо сервер відхиляє setup із ними.
+    instruction: Option<String>,
+    use_guidance: bool,
     active: Option<Conn>,
     buf: VecDeque<AudioChunk>,
     stream_ended: bool,
@@ -576,6 +595,8 @@ impl Engine {
         Self {
             use_compression: s.use_compression,
             use_resumption: s.session_strategy == "resume",
+            instruction: s.system_instruction(),
+            use_guidance: true,
             s, endpoint, ctx,
             active: None,
             buf: VecDeque::new(),
@@ -597,12 +618,25 @@ impl Engine {
     async fn open(&mut self, with_handle: bool) -> Result<Conn, String> {
         let ep = self.endpoint().await.map_err(|e| format!("FATAL:{e}"))?;
         let handle = if with_handle && self.use_resumption { self.ctx.handle.lock().unwrap().clone() } else { None };
+        // файл профілю перечитується при кожному з'єднанні (ротації ~раз на 10 хв)
+        self.instruction = self.s.system_instruction();
         self.ctx.status(tf("st.connecting", &[&self.s.model]), Level::Info);
         log::info!("Підключення: {} ({}), model={}, handle={}, compression={}, resumption={}", ep.label, ep.url,
                    ep.model_path, handle.is_some(), self.use_compression, self.use_resumption);
         let setup = setup_message(&ep.model_path, &self.s.target_lang, self.s.echo_target, self.use_compression,
-                                  self.s.compression_trigger_tokens, self.use_resumption, handle.as_deref());
+                                  self.s.compression_trigger_tokens, self.use_resumption, handle.as_deref(), self.guidance());
         open_conn(&ep, setup, &self.ctx).await
+    }
+
+    fn guidance(&self) -> Guidance<'_> {
+        if !self.use_guidance {
+            return Guidance::default();
+        }
+        Guidance { instruction: self.instruction.as_deref(), voice: self.s.voice() }
+    }
+
+    fn has_guidance(&self) -> bool {
+        self.use_guidance && (self.instruction.is_some() || self.s.voice().is_some())
     }
 
     fn activate(&mut self, c: Conn) {
@@ -698,6 +732,11 @@ impl Engine {
                     self.use_resumption = false;
                     *self.ctx.handle.lock().unwrap() = None;
                     self.ctx.status(t("st.no_resume").into(), Level::Warn);
+                    return Ok(false);
+                }
+                if self.has_guidance() {
+                    self.use_guidance = false;
+                    self.ctx.status(t("st.no_instructions").into(), Level::Warn);
                     return Ok(false);
                 }
                 if fails >= 3 {
@@ -824,6 +863,9 @@ impl Engine {
                             self.use_resumption = false;
                             *self.ctx.handle.lock().unwrap() = None;
                             self.ctx.status(t("st.no_resume").into(), Level::Warn);
+                        } else if self.has_guidance() {
+                            self.use_guidance = false;
+                            self.ctx.status(t("st.no_instructions").into(), Level::Warn);
                         }
                     }
                     _ => {}
@@ -886,7 +928,9 @@ pub async fn test_connection(s: Settings, endpoint: EndpointFn) -> Result<String
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let ctx = Ctx { ev: tx, stats: Arc::new(Mutex::new(StatsInner::default())), stop: Arc::new(AtomicBool::new(false)),
                     paused: Arc::new(AtomicBool::new(false)), handle: Arc::new(Mutex::new(None)) };
-    let setup = setup_message(&ep.model_path, &s.target_lang, false, false, 0, false, None);
+    let instruction = s.system_instruction();
+    let setup = setup_message(&ep.model_path, &s.target_lang, false, false, 0, false, None,
+                              Guidance { instruction: instruction.as_deref(), voice: s.voice() });
     let c = open_conn(&ep, setup, &ctx).await?;
     c.send_text(audio_message(&vec![0u8; 3200]));
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -899,7 +943,7 @@ mod tests {
     use super::*;
     #[test]
     fn setup_matches_sdk_shape() {
-        let s = setup_message("models/m", "uk", false, true, 0, true, None);
+        let s = setup_message("models/m", "uk", false, true, 0, true, None, Guidance::default());
         let v: Value = serde_json::from_str(&s).unwrap();
         assert_eq!(v["setup"]["generationConfig"]["translationConfig"]["targetLanguageCode"], "uk");
         assert_eq!(v["setup"]["generationConfig"]["responseModalities"][0], "AUDIO");
@@ -937,11 +981,11 @@ mod tests {
         let mut s = Settings::default();
         let e = build_endpoint(&s, &sec).unwrap();
         assert!(e.url.contains("generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"));
-        assert_eq!(e.model_path, "models/gemini-3.5-live-translate-preview");
+        assert_eq!(e.model_path, "models/gemini-4-live-translate");
         s.backend = BACKEND_VERTEX_EXPRESS.into();
         let e = build_endpoint(&s, &sec).unwrap();
         assert!(e.url.starts_with("wss://aiplatform.googleapis.com/ws/google.cloud.aiplatform.v1beta1.LlmBidiService"));
-        assert_eq!(e.model_path, "publishers/google/models/gemini-3.5-live-translate-preview");
+        assert_eq!(e.model_path, "publishers/google/models/gemini-4-live-translate");
         sec.set(GEMINI_KEY, "");
         sec.set(VERTEX_KEY, "");
     }
@@ -956,6 +1000,7 @@ pub(crate) mod engine_tests {
     #[derive(Default)]
     pub(crate) struct Behaviour {
         reject_compression: bool,
+        reject_instruction: bool,
         goaway_after: Option<f64>,
         kill_after: Option<f64>,
         resumable: bool,
@@ -984,6 +1029,11 @@ pub(crate) mod engine_tests {
                     if beh.reject_compression && setup["setup"].get("contextWindowCompression").is_some() {
                         let _ = tx.send(Message::Close(Some(tokio_tungstenite::tungstenite::protocol::CloseFrame {
                             code: 1007u16.into(), reason: "Invalid argument: context_window_compression".into() }))).await;
+                        return;
+                    }
+                    if beh.reject_instruction && setup["setup"].get("systemInstruction").is_some() {
+                        let _ = tx.send(Message::Close(Some(tokio_tungstenite::tungstenite::protocol::CloseFrame {
+                            code: 1007u16.into(), reason: "Invalid argument: system_instruction".into() }))).await;
                         return;
                     }
                     tx.send(Message::Binary(br#"{"setupComplete":{}}"#.to_vec())).await.unwrap();
@@ -1119,6 +1169,35 @@ pub(crate) mod engine_tests {
         assert!(c[1]["setup"].get("contextWindowCompression").is_none());
         assert!(c.len() >= 3, "{} {}", c.len(), statuses(&evs));
         assert!(beh.audio_msgs.load(Ordering::Relaxed) > 20);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn instruction_sent_then_dropped_if_rejected() {
+        let mut s = Settings::default();
+        s.rotate_soft_min = 100.0;
+        s.rotate_hard_min = 100.0;
+        s.use_compression = false;
+        s.instructions_text = "Formal register.".into();
+        s.glossary_text = "forest district = лісництво".into();
+        let beh = Arc::new(Behaviour { reject_instruction: true, ..Default::default() });
+        let (_st, evs, res) = run_engine(s, beh.clone(), 4.0).await;
+        assert!(res.is_ok(), "{:?}", res.err());
+        let c = beh.connects.lock().unwrap();
+        let first = c[0]["setup"]["systemInstruction"]["parts"][0]["text"].as_str().unwrap_or("");
+        assert!(first.contains("Formal register.") && first.contains("\"forest district\" → \"лісництво\""), "{first}");
+        assert!(c.iter().skip(1).all(|x| x["setup"].get("systemInstruction").is_none()), "{}", statuses(&evs));
+        assert!(beh.audio_msgs.load(Ordering::Relaxed) > 10);
+    }
+
+    #[test]
+    fn setup_carries_guidance() {
+        let v: Value = serde_json::from_str(&setup_message("models/gemini-4-live-translate", "uk", false, false, 0, false, None,
+            Guidance { instruction: Some("Use formal address."), voice: Some("Kore") })).unwrap();
+        assert_eq!(v["setup"]["systemInstruction"]["parts"][0]["text"], "Use formal address.");
+        assert_eq!(v["setup"]["generationConfig"]["speechConfig"]["voiceConfig"]["prebuiltVoiceConfig"]["voiceName"], "Kore");
+        let bare: Value = serde_json::from_str(&setup_message("m", "uk", false, false, 0, false, None, Guidance::default())).unwrap();
+        assert!(bare["setup"].get("systemInstruction").is_none());
+        assert!(bare["setup"]["generationConfig"].get("speechConfig").is_none());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

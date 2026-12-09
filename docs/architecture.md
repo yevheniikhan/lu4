@@ -58,7 +58,8 @@ Setup, sent once per connection:
 
 ```json
 {"setup": {
-  "model": "models/gemini-3.5-live-translate-preview",
+  "model": "models/gemini-4-live-translate",
+  "systemInstruction": {"parts": [{"text": "…instructions and glossary for this direction…"}]},
   "generationConfig": {
     "responseModalities": ["AUDIO"],
     "translationConfig": {"targetLanguageCode": "uk", "echoTargetLanguage": false}

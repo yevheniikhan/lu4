@@ -28,6 +28,15 @@ pub const BACKEND_VERTEX_ADC: &str = "vertex_adc";
 pub const BACKEND_VERTEX_SA: &str = "vertex_sa";
 pub const BACKEND_VERTEX_EXPRESS: &str = "vertex_express";
 
+/// Модель за замовчуванням і попередня (для міграції збережених налаштувань).
+pub const DEFAULT_MODEL: &str = "gemini-4-live-translate";
+pub const LEGACY_MODEL: &str = "gemini-3.5-live-translate-preview";
+/// Поточна ревізія формату налаштувань (для одноразових міграцій).
+pub const CONFIG_REV: u32 = 1;
+/// Межа розміру інструкцій із глосарієм (символи). Документація ліміту не називає, але інструкція
+/// займає частину контексту сесії (16K токенів у gemini-4-live-translate), тож тримаємо її стислою.
+pub const INSTRUCTION_MAX_CHARS: usize = 12_000;
+
 pub fn app_dir() -> PathBuf {
     let base = dirs::config_dir().unwrap_or_else(|| PathBuf::from("."));
     let p = base.join(APP_NAME);
@@ -56,6 +65,20 @@ pub struct Settings {
     pub source_lang: String,
     pub target_lang: String,
     pub echo_target: bool,
+    // інструкції перекладу (systemInstruction; лише на старті сесії)
+    pub instructions_enabled: bool,
+    /// Інструкції прямого напрямку (source_lang → target_lang).
+    pub instructions_text: String,
+    /// Інструкції зворотного напрямку (target_lang → source_lang).
+    pub instructions_text_rev: String,
+    /// Глосарій: ліва колонка мовою source_lang.
+    pub glossary_text: String,
+    /// Файл глосарія або профілю з розділами [instructions xx>yy] і [glossary xx-yy].
+    pub glossary_file: String,
+    /// Готовий голос (speechConfig); порожньо = відтворення голосу мовця.
+    pub voice_name: String,
+    #[serde(default = "rev_zero")]
+    pub config_rev: u32,
     // сесії
     pub session_strategy: String,
     pub use_compression: bool,
@@ -165,11 +188,18 @@ impl Default for Settings {
             vertex_project: String::new(),
             vertex_location: "global".into(),
             vertex_sa_file: String::new(),
-            model: "gemini-3.5-live-translate-preview".into(),
+            model: DEFAULT_MODEL.into(),
             api_version: String::new(),
             source_lang: "en".into(),
             target_lang: "uk".into(),
             echo_target: false,
+            instructions_enabled: true,
+            instructions_text: String::new(),
+            instructions_text_rev: String::new(),
+            glossary_text: String::new(),
+            glossary_file: String::new(),
+            voice_name: String::new(),
+            config_rev: CONFIG_REV,
             session_strategy: "overlap".into(),
             use_compression: true,
             compression_trigger_tokens: 0,
@@ -330,6 +360,13 @@ impl Settings {
     }
 
     fn sanitised(mut self) -> Self {
+        if self.config_rev < 1 {
+            // 0.2.1: нова модель за замовчуванням; чужий вибір моделі не чіпаємо
+            if self.model.trim() == LEGACY_MODEL || self.model.trim().is_empty() {
+                self.model = DEFAULT_MODEL.into();
+            }
+            self.config_rev = CONFIG_REV;
+        }
         if ![BACKEND_GEMINI_KEY, BACKEND_VERTEX_ADC, BACKEND_VERTEX_SA, BACKEND_VERTEX_EXPRESS].contains(&self.backend.as_str()) {
             self.backend = BACKEND_GEMINI_KEY.into();
         }
@@ -349,6 +386,38 @@ impl Settings {
         let tmp = p.with_extension("json.tmp");
         std::fs::write(&tmp, serde_json::to_string_pretty(self).unwrap_or_default())?;
         std::fs::rename(tmp, p)
+    }
+
+    /// Текст systemInstruction для сесії з урахуванням напрямку (глосарій розвертається для зворотного).
+    /// None, якщо інструкції вимкнено або порожні.
+    /// Викликається на effective(): мови вже переставлені під напрямок сесії.
+    pub fn system_instruction(&self) -> Option<String> {
+        if !self.instructions_enabled {
+            return None;
+        }
+        let fwd_src = if self.is_reverse() { &self.target_lang } else { &self.source_lang };
+        let (text, _) = build_instruction(&InstructionInput {
+            src: &self.source_lang, tgt: &self.target_lang, glossary_left: fwd_src,
+            text: if self.is_reverse() { &self.instructions_text_rev } else { &self.instructions_text },
+            glossary: &self.glossary_text, file: &self.glossary_file,
+        });
+        (!text.is_empty()).then_some(text)
+    }
+
+    /// Для інтерфейсу: інструкція прямого чи зворотного напрямку з «сирих» налаштувань.
+    pub fn instruction_preview(&self, reverse: bool) -> (String, InstructionInfo) {
+        let (src, tgt) = if reverse { (&self.target_lang, &self.source_lang) } else { (&self.source_lang, &self.target_lang) };
+        build_instruction(&InstructionInput {
+            src, tgt, glossary_left: &self.source_lang,
+            text: if reverse { &self.instructions_text_rev } else { &self.instructions_text },
+            glossary: &self.glossary_text, file: &self.glossary_file,
+        })
+    }
+
+    /// Готовий голос або None (відтворення голосу мовця).
+    pub fn voice(&self) -> Option<&str> {
+        let v = self.voice_name.trim();
+        (!v.is_empty()).then_some(v)
     }
 
     pub fn is_reverse(&self) -> bool {
@@ -468,3 +537,307 @@ mod tests {
         assert_eq!(to_hex([1, 2, 255]), "#0102FF");
     }
 }
+
+fn rev_zero() -> u32 {
+    0
+}
+
+/// Підсумок зібраної інструкції для інтерфейсу.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct InstructionInfo {
+    pub chars: usize,
+    pub terms: usize,
+    pub keep: usize,
+    /// Скільки розділів інструкцій із файлу застосовано до цього напрямку.
+    pub file_sections: usize,
+    pub truncated: bool,
+    pub file_error: Option<String>,
+}
+
+impl InstructionInfo {
+    /// Грубо: ~4 символи на токен для латиниці, ~2.5 для кирилиці; беремо обережні 3.
+    pub fn approx_tokens(&self) -> usize {
+        self.chars.div_ceil(3)
+    }
+}
+
+/// Вхід для збирання systemInstruction однієї сесії.
+pub struct InstructionInput<'a> {
+    /// Мова мовця і мова перекладу саме цієї сесії.
+    pub src: &'a str,
+    pub tgt: &'a str,
+    /// Мова лівої колонки глосарія з поля (мова джерела прямого напрямку).
+    pub glossary_left: &'a str,
+    /// Інструкції для цього напрямку з інтерфейсу.
+    pub text: &'a str,
+    pub glossary: &'a str,
+    pub file: &'a str,
+}
+
+/// Один рядок глосарія: «термін → переклад» або «термін» (не перекладати).
+/// Роздільники за пріоритетом: табуляція, «=», «→», «->», «;», «,». Рядки з # ігноруються.
+pub fn parse_glossary_line(line: &str) -> Option<(String, Option<String>)> {
+    let l = line.trim().trim_start_matches('\u{feff}');
+    if l.is_empty() || l.starts_with('#') || l.starts_with("//") {
+        return None;
+    }
+    let clean = |x: &str| x.trim().trim_matches(|c| c == '"' || c == '\'' || c == '«' || c == '»').trim().to_string();
+    for sep in ["\t", "=", "→", "->", ";", ","] {
+        if let Some((a, b)) = l.split_once(sep) {
+            let (a, b) = (clean(a), clean(b));
+            if a.is_empty() {
+                return None;
+            }
+            return Some((a, (!b.is_empty()).then_some(b)));
+        }
+    }
+    let a = clean(l);
+    (!a.is_empty()).then_some((a, None))
+}
+
+/// Розділ файлу профілю.
+enum Section {
+    /// Глосарій; мова лівої колонки (None = як у полі глосарія).
+    Glossary(Option<String>),
+    /// Інструкції; чи застосовуються до поточного напрямку.
+    Instructions(bool),
+    Unknown,
+}
+
+fn lang_matches(pattern: &str, code: &str) -> bool {
+    let p = pattern.trim().to_lowercase();
+    p == "*" || p == "any" || p.is_empty() || p == code.to_lowercase()
+}
+
+/// Заголовок розділу: `[instructions en>uk]`, `[instructions *>uk]`, `[instructions all]`,
+/// `[glossary en-uk]` (ліва колонка англійська), `[glossary]`.
+fn parse_section(line: &str, src: &str, tgt: &str) -> Option<Section> {
+    let l = line.trim();
+    let inner = l.strip_prefix('[')?.strip_suffix(']')?.trim().to_lowercase();
+    let (kind, arg) = inner.split_once(char::is_whitespace).map(|(k, a)| (k.to_string(), a.trim().to_string())).unwrap_or((inner.clone(), String::new()));
+    Some(match kind.as_str() {
+        "glossary" | "глосарій" => {
+            let left = arg.split(['-', '>', '=', '/', '|']).next().map(str::trim).filter(|x| !x.is_empty()).map(str::to_string);
+            Section::Glossary(left)
+        }
+        "instructions" | "instruction" | "інструкції" => {
+            if arg.is_empty() || arg == "all" || arg == "*" {
+                Section::Instructions(true)
+            } else if let Some((a, b)) = arg.split_once('>') {
+                Section::Instructions(lang_matches(a, src) && lang_matches(b, tgt))
+            } else {
+                Section::Instructions(false)
+            }
+        }
+        _ => Section::Unknown,
+    })
+}
+
+/// Збирає systemInstruction для однієї сесії: інструкції з файлу профілю для цього напрямку,
+/// інструкції з інтерфейсу, потім глосарій (поле і файл), повернутий під напрямок сесії.
+pub fn build_instruction(inp: &InstructionInput) -> (String, InstructionInfo) {
+    let mut info = InstructionInfo::default();
+    let mut file_instr: Vec<String> = vec![];
+    // (ліва мова, рядок)
+    let mut gloss: Vec<(Option<String>, String)> = inp.glossary.lines().map(|l| (None, l.to_string())).collect();
+    let file = inp.file.trim();
+    if !file.is_empty() {
+        match std::fs::read(file) {
+            Ok(bytes) => {
+                let text = String::from_utf8_lossy(&bytes);
+                let mut sec = Section::Glossary(None);
+                let mut cur: Vec<String> = vec![];
+                let flush = |cur: &mut Vec<String>, out: &mut Vec<String>, info: &mut InstructionInfo| {
+                    let t = cur.join("\n").trim().to_string();
+                    if !t.is_empty() {
+                        out.push(t);
+                        info.file_sections += 1;
+                    }
+                    cur.clear();
+                };
+                for line in text.lines() {
+                    if let Some(next) = parse_section(line, inp.src, inp.tgt) {
+                        if matches!(sec, Section::Instructions(true)) {
+                            flush(&mut cur, &mut file_instr, &mut info);
+                        }
+                        cur.clear();
+                        sec = next;
+                        continue;
+                    }
+                    match &sec {
+                        Section::Glossary(left) => gloss.push((left.clone(), line.to_string())),
+                        Section::Instructions(true) => {
+                            if !line.trim_start().starts_with('#') {
+                                cur.push(line.to_string());
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                if matches!(sec, Section::Instructions(true)) {
+                    flush(&mut cur, &mut file_instr, &mut info);
+                }
+            }
+            Err(e) => info.file_error = Some(e.to_string()),
+        }
+    }
+    let mut pairs = vec![];
+    let mut keep = vec![];
+    let mut seen = std::collections::HashSet::new();
+    for (left, l) in &gloss {
+        if let Some((a, b)) = parse_glossary_line(l) {
+            match b {
+                Some(b) => {
+                    let left = left.as_deref().unwrap_or(inp.glossary_left);
+                    let (from, to) = if left.eq_ignore_ascii_case(inp.src) { (a, b) } else { (b, a) };
+                    if seen.insert(from.to_lowercase()) {
+                        pairs.push(format!("- \"{from}\" → \"{to}\""));
+                    }
+                }
+                None => {
+                    if seen.insert(a.to_lowercase()) {
+                        keep.push(format!("\"{a}\""));
+                    }
+                }
+            }
+        }
+    }
+    let mut out = String::new();
+    for block in file_instr.iter().map(String::as_str).chain(std::iter::once(inp.text.trim())) {
+        if block.is_empty() {
+            continue;
+        }
+        if !out.is_empty() {
+            out.push_str("\n\n");
+        }
+        out.push_str(block);
+    }
+    let fits = |out: &str, add: &str| out.chars().count() + add.chars().count() + 1 <= INSTRUCTION_MAX_CHARS;
+    let push = |out: &mut String, s: &str| {
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(s);
+    };
+    if !pairs.is_empty() {
+        let head = format!("{}Terminology: always translate these terms exactly as given:", if out.is_empty() { "" } else { "\n" });
+        if fits(&out, &head) {
+            push(&mut out, &head);
+            for p in &pairs {
+                if !fits(&out, p) {
+                    info.truncated = true;
+                    break;
+                }
+                push(&mut out, p);
+                info.terms += 1;
+            }
+        } else {
+            info.truncated = true;
+        }
+    }
+    if !keep.is_empty() && !info.truncated {
+        let mut s = format!("{}Keep these names and terms unchanged (do not translate): ", if out.is_empty() { "" } else { "\n" });
+        for (i, k) in keep.iter().enumerate() {
+            let add = if i == 0 { k.clone() } else { format!(", {k}") };
+            if !fits(&out, &format!("{s}{add}")) {
+                info.truncated = true;
+                break;
+            }
+            s.push_str(&add);
+            info.keep += 1;
+        }
+        if info.keep > 0 {
+            push(&mut out, &s);
+        }
+    }
+    if out.chars().count() > INSTRUCTION_MAX_CHARS {
+        out = out.chars().take(INSTRUCTION_MAX_CHARS).collect();
+        info.truncated = true;
+    }
+    info.chars = out.chars().count();
+    (out, info)
+}
+
+#[cfg(test)]
+mod instruction_tests {
+    use super::*;
+
+    #[test]
+    fn glossary_lines() {
+        assert_eq!(parse_glossary_line("forest management unit\tлісогосподарська одиниця"),
+                   Some(("forest management unit".into(), Some("лісогосподарська одиниця".into()))));
+        assert_eq!(parse_glossary_line("\"FSC\""), Some(("FSC".into(), None)));
+        assert_eq!(parse_glossary_line("chain of custody = ланцюг постачання"),
+                   Some(("chain of custody".into(), Some("ланцюг постачання".into()))));
+        assert_eq!(parse_glossary_line("# коментар"), None);
+        assert_eq!(parse_glossary_line("   "), None);
+    }
+
+    fn inp<'a>(src: &'a str, tgt: &'a str, text: &'a str, g: &'a str, file: &'a str) -> InstructionInput<'a> {
+        InstructionInput { src, tgt, glossary_left: "en", text, glossary: g, file }
+    }
+
+    #[test]
+    fn builds_and_reverses() {
+        let g = "certificate holder = утримувач сертифіката\nFSC\nFSC\n";
+        let (f, i) = build_instruction(&inp("en", "uk", "Formal register.", g, ""));
+        assert!(f.starts_with("Formal register."));
+        assert!(f.contains("\"certificate holder\" → \"утримувач сертифіката\""));
+        assert!(f.contains("unchanged") && f.contains("\"FSC\""));
+        assert_eq!((i.terms, i.keep, i.truncated), (1, 1, false));
+        let (r, _) = build_instruction(&inp("uk", "en", "", g, ""));
+        assert!(r.contains("\"утримувач сертифіката\" → \"certificate holder\""));
+        assert!(r.starts_with("Terminology"));
+    }
+
+    #[test]
+    fn profile_file_sections() {
+        let dir = std::env::temp_dir().join(format!("lu4-prof-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("p.txt");
+        std::fs::write(&f, "# профіль\n[instructions en>uk]\nEN to UK rules.\n[instructions uk>en]\nUK to EN rules.\n[instructions all]\nShared rule.\n[glossary uk-en]\nлісництво = Forest District\n").unwrap();
+        let fp = f.to_string_lossy().to_string();
+        let (a, ia) = build_instruction(&inp("en", "uk", "Meeting today.", "", &fp));
+        assert!(a.starts_with("EN to UK rules.\n\nShared rule.\n\nMeeting today."), "{a}");
+        assert!(!a.contains("UK to EN rules."));
+        assert!(a.contains("\"Forest District\" → \"лісництво\""), "{a}");
+        assert_eq!(ia.file_sections, 2);
+        let (b, _) = build_instruction(&inp("uk", "en", "", "", &fp));
+        assert!(b.starts_with("UK to EN rules.") && b.contains("\"лісництво\" → \"Forest District\""), "{b}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn shipped_fsc_profile_parses() {
+        let fp = concat!(env!("CARGO_MANIFEST_DIR"), "/profiles/fsc-en-uk.txt");
+        for (s, t) in [("en", "uk"), ("uk", "en")] {
+            let (x, i) = build_instruction(&inp(s, t, "", "", fp));
+            assert!(i.file_error.is_none() && !i.truncated, "{i:?}");
+            assert!(i.file_sections >= 1 && i.terms > 40, "{i:?}");
+            assert!(i.approx_tokens() < 2500, "{} tokens", i.approx_tokens());
+            assert!(x.contains("FSC"));
+        }
+        let (x, _) = build_instruction(&inp("en", "uk", "", "", fp));
+        assert!(x.contains("\"certificate holder\" → \"утримувач сертифіката\""), "{x}");
+    }
+
+    #[test]
+    fn truncates_and_reports_missing_file() {
+        let g: String = (0..2000).map(|n| format!("term{n} = переклад{n}\n")).collect();
+        let (t, i) = build_instruction(&inp("en", "uk", "", &g, "Z:/no/such/file.txt"));
+        assert!(i.truncated && t.chars().count() <= INSTRUCTION_MAX_CHARS);
+        assert!(i.file_error.is_some());
+    }
+
+    #[test]
+    fn migrates_legacy_model_once() {
+        let s: Settings = serde_json::from_str(r#"{"model":"gemini-3.5-live-translate-preview"}"#).unwrap();
+        assert_eq!(s.config_rev, 0);
+        let s = s.sanitised();
+        assert_eq!(s.model, DEFAULT_MODEL);
+        let mut kept: Settings = serde_json::from_str(r#"{"model":"gemini-3.5-live-translate-preview","config_rev":1}"#).unwrap();
+        kept = kept.sanitised();
+        assert_eq!(kept.model, LEGACY_MODEL);
+    }
+}
+

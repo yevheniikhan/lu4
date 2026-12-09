@@ -52,7 +52,7 @@ interface Settings {
 }
 
 const DEFAULT_SETTINGS: Settings = {
-  model: "gemini-3.5-live-translate-preview",
+  model: "gemini-4-live-translate",
   priceInPerM: 3.5,
   priceOutPerM: 21,
   tokensPerSec: 25,

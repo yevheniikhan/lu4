@@ -156,7 +156,15 @@ If you have an Agent Platform express-mode key, paste it into **Express key**. N
 
 ### 4.3. Model and languages
 
-- **Model:** `gemini-3.5-live-translate-preview`. If Google publishes a new name, type it in the field below the list.
+- **Model:** `gemini-4-live-translate` (default since 0.2.1; released on 2 December 2026): first translated words in
+  under 2 s, 70+ languages, accepts instructions with a glossary. `gemini-3.5-live-translate-preview` is still listed.
+  Saved settings that used 3.5 are switched to 4 once, on the first start of 0.2.1.
+- **Translation voice:** empty = the model replicates each speaker's voice; a preset name such as `Kore` gives one voice.
+- **Instructions and glossary:** separate instructions for each direction, a glossary (`term = translation`, flipped
+  automatically for the reverse direction) and an optional profile file with `[instructions en>uk]`,
+  `[instructions uk>en]`, `[instructions all]` and `[glossary en-uk]` sections. The bundled
+  `profiles/fsc-en-uk.txt` covers FSC terminology. The instruction is sent with every new connection, so it survives
+  the ~10-minute connection rotations; field edits apply from the next start, profile file edits at the next rotation.
 - **API version:** `auto` works in most cases.
 - **Speaker language / Target language:** the forward pair. The reverse direction simply swaps them.
 - **Repeat speech already in the target language:** when off (default), phrases spoken directly in the target
@@ -384,7 +392,7 @@ A `dialogue.jsonl` line:
 
 | Symptom | Likely cause and fix |
 |---|---|
-| `HTTP 404` when testing | wrong model name or API version. Restore `gemini-3.5-live-translate-preview` and `auto`. For Agent Platform the location must be `global`. |
+| `HTTP 404` when testing | wrong model name or API version. Restore `gemini-4-live-translate` and `auto`. For Agent Platform the location must be `global`. |
 | `HTTP 401` / `403` | invalid key, billing disabled, Agent Platform API not enabled or *Vertex AI User* role missing. For gcloud, run **Sign in with gcloud** again. |
 | `HTTP 429` | quota or rate limit exhausted. Wait or raise the quota in the Console. |
 | Test passes but no text appears | no input audio: watch the **INPUT** meter, choose another source or raise **Gain**. If no audio arrives for more than 10 seconds, lu4 warns you in the status bar. |

@@ -5,6 +5,19 @@ All notable changes to lu4 are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.1-beta] - 2026-12-10
+
+### Added
+- Gemini 4 Live Translate (`gemini-4-live-translate`) is the default model. Saved settings that still used
+  `gemini-3.5-live-translate-preview` are switched once; any other custom model name is kept.
+- Translation instructions (`systemInstruction`): separate instructions for each direction, a glossary field and a
+  glossary/profile file with `[instructions xx>yy]`, `[instructions all]` and `[glossary xx-yy]` sections. The glossary
+  is flipped automatically for the reverse direction. Size estimate, preview of the exact text per direction.
+- The instruction is sent with every new connection, so it holds across session rotations; the profile file is
+  re-read at each rotation. If the server rejects it, translation continues without it and a warning is shown.
+- Optional preset voice (`speechConfig`); empty keeps the model's speaker voice replication.
+- `profiles/fsc-en-uk.txt`: FSC terminology profile (EN ⇄ UK), bundled in the Windows package.
+
 ## [0.2.0-beta] - 2026-12-09
 
 ### Added

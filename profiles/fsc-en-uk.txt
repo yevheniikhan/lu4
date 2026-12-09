@@ -1,0 +1,100 @@
+# lu4: профіль перекладу для зустрічей FSC (англійська ⇄ українська)
+# Підключення: Налаштування → Підключення → Інструкції та глосарій → Файл глосарія → цей файл.
+# Розділи: [instructions en>uk], [instructions uk>en], [instructions all], [glossary en-uk].
+# Рядок глосарія: «англійською = українською»; один термін у рядку = не перекладати.
+# Терміни звірено з українськими перекладами документів FSC на ua.fsc.org (FSC-STD-40-004, FSC-STD-50-001,
+# FSC-STD-UKR-01.1-2024, FSC-POL-01-004, FSC-STD-01-004). Файл можна вільно доповнювати.
+
+[instructions all]
+Context: meetings of FSC (Forest Stewardship Council), its Ukrainian office FSC Ukraine, certificate holders, certification bodies and stakeholders. Topics: forest management and chain of custody certification, controlled wood, FSC standards and policies, EUDR, forestry in Ukraine.
+Use the official FSC terminology listed below. Keep standard codes as spoken (for example FSC-STD-40-004, version 3-1) and keep numbers, dates and negations exact.
+Use a formal, neutral register.
+
+[instructions en>uk]
+The acronym FSC is often misheard. "F S C", "FSE", "FCS", "SSC", "effessee", "FC", "F.S.C." in this context all mean FSC. Write it as FSC and, when speaking Ukrainian, pronounce it letter by letter as «еф-ес-сі».
+Say "FSC сертифікація" (FSC before the noun) and "сертифікат FSC". "Certificate holder" is always «утримувач сертифіката», never «власник сертифіката».
+Keep names of FSC programmes, tools and labels in English: FSC Mix, FSC 100%, FSC Recycled, FSC Risk Hub, FSC Trace, FSC Aligned.
+
+[instructions uk>en]
+Ukrainian speakers pronounce FSC as «еф-ес-сі», «ефесесі», «ФСЦ» or «ФСК»; in this context all of these mean FSC. Write FSC and say it in English letter by letter, "F-S-C".
+Use FSC without the article "the" ("FSC requires", "FSC certification", "FSC Ukraine"). Use British English spelling.
+«Утримувач сертифіката» and «власник сертифіката» both mean "certificate holder".
+
+[glossary en-uk]
+certificate holder = утримувач сертифіката
+certificate holders = утримувачі сертифікатів
+promotional licence holder = утримувач рекламної ліцензії
+trademark licence = ліцензія на використання торгових знаків
+FSC trademarks = торгові знаки FSC
+FSC label = маркування FSC
+FSC claim = FSC заява
+FSC certification = FSC сертифікація
+FSC certificate = сертифікат FSC
+forest management certification = сертифікація системи ведення лісового господарства
+forest management = ведення лісового господарства
+forest stewardship = відповідальне ведення лісового господарства
+chain of custody = ланцюг постачання
+chain of custody certification = сертифікація ланцюга постачання
+controlled wood = контрольована деревина
+certification body = орган сертифікації
+certification bodies = органи сертифікації
+accreditation = акредитація
+audit = аудит
+surveillance audit = наглядовий аудит
+recertification audit = аудит повторної сертифікації
+non-conformity = невідповідність
+major non-conformity = значна невідповідність
+minor non-conformity = незначна невідповідність
+corrective action request = запит на коригувальні дії
+group certification = групова сертифікація
+multi-site certification = багатопідрозділова сертифікація
+outsourcing = аутсорсинг
+due diligence system = система належної перевірки
+due diligence = належна перевірка
+National Risk Assessment = Національна оцінка ризику
+risk assessment = оцінка ризику
+FSC Regulatory Module = Регуляторний модуль FSC
+Policy for Association = Політика щодо асоціації організацій з FSC
+Principles and Criteria = Принципи і критерії
+International Generic Indicators = Міжнародні загальні індикатори
+National Forest Stewardship Standard = Національний стандарт системи ведення лісового господарства
+The Organization = Організація
+Management Unit = одиниця управління
+management plan = план управління
+High Conservation Values = високі природоохоронні цінності
+High Conservation Value Forests = ліси високої природоохоронної цінності
+small or low intensity managed forests = малі лісові господарства та лісові господарства низької інтенсивності
+ecosystem services = екосистемні послуги
+stakeholder = зацікавлена сторона
+stakeholders = зацікавлені сторони
+affected stakeholders = зацікавлені сторони, на яких впливає діяльність
+Indigenous Peoples = корінні народи
+free, prior and informed consent = вільна, попередня та інформована згода
+complaint = скарга
+dispute resolution = вирішення спорів
+Advisory Committee = Дорадчий комітет
+National Representative = Національний представник
+General Assembly = Генеральна асамблея
+environmental chamber = екологічна палата
+social chamber = соціальна палата
+economic chamber = економічна палата
+Forest District = лісництво
+Forestry Management Unit = лісове господарство
+Branch = філія
+SFE "Forests of Ukraine" = ДП «Ліси України»
+State Forest Resources Agency = Державне агентство лісових ресурсів України
+FSC Ukraine = FSC Україна
+FSC
+FSC International
+FSC Global Development
+Forest Stewardship Council
+Assurance Services International
+ASI
+PEFC
+EUDR
+FSC Mix
+FSC 100%
+FSC Recycled
+FSC Risk Hub
+FSC Trace
+FSC Aligned

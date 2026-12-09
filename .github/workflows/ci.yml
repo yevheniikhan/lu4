@@ -46,6 +46,7 @@ jobs:
           Copy-Item target/release/lu4.exe "dist/$name/"
           Copy-Item README.md, LICENSE, CHANGELOG.md "dist/$name/"
           Copy-Item -Recurse docs "dist/$name/docs"
+          Copy-Item -Recurse profiles "dist/$name/profiles"
           Compress-Archive -Path "dist/$name/*" -DestinationPath "dist/$name.zip" -Force
           Get-FileHash "dist/$name.zip" -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLower())  $name.zip" } | Out-File -Encoding ascii "dist/$name.zip.sha256"
           Get-ChildItem dist
