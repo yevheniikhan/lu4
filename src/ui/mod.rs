@@ -21,7 +21,7 @@ const LANGS: &[&str] = &["uk", "en", "pl", "de", "fr", "es", "it", "pt", "cs", "
                          "nl", "sv", "fi", "da", "no", "tr", "ja", "zh", "ko", "ar", "hi", "ka"];
 /// Скільки останніх рядків показувати в транскрипті (решта у файлах діалогу).
 const TRANSCRIPT_TAIL: usize = 300;
-const MODELS: &[&str] = &["gemini-3.5-live-translate-preview"];
+const MODELS: &[&str] = &["gemini-4-live-translate", "gemini-3.5-live-translate-preview"];
 
 #[derive(Clone, Copy, PartialEq)]
 enum Page { Connection, Audio, Subtitles, Session, Dialogue, Log }
@@ -44,6 +44,10 @@ pub struct App {
     inputs: Vec<String>,
     outputs: Vec<String>,
     applied_theme: Option<bool>,
+    /// Кеш зібраної інструкції: (ключ вхідних даних, текст, підсумок); файл не читається на кожному кадрі.
+    instr_cache: Option<(u64, String, crate::config::InstructionInfo)>,
+    instr_preview: bool,
+    instr_preview_rev: bool,
 }
 
 /// Піктограма вікна й панелі задач: білий квадрат із чорним знаком «еквалайзер» і тонкою сірою рамкою,
@@ -89,7 +93,7 @@ impl App {
         let need_setup = gemini_key.is_empty() && vertex_key.is_empty() && sh.settings.lock().unwrap().backend == BACKEND_GEMINI_KEY;
         let mut app = Self {
             sh, fonts, insp: if need_setup { Some(Page::Connection) } else { None },
-            gemini_key, vertex_key, show_key: false, inputs: vec![], outputs: vec![], applied_theme: None,
+            gemini_key, vertex_key, show_key: false, inputs: vec![], outputs: vec![], applied_theme: None, instr_cache: None, instr_preview: false, instr_preview_rev: false,
         };
         app.refresh_devices();
         app.demo_from_env();
@@ -160,7 +164,7 @@ impl App {
                                                       in_backlog: 0.2, out_backlog: 0.8, cost: 1.12 });
         l.running = true;
         l.levels = (-17.0, -9.0);
-        l.status = (tf("st.connected", &[&3, &"gemini-3.5-live-translate-preview, compression"]), Level::Ok);
+        l.status = (tf("st.connected", &[&3, &"gemini-4-live-translate, compression"]), Level::Ok);
     }
 
     fn refresh_devices(&mut self) {
@@ -683,6 +687,8 @@ impl App {
                 });
             }
             row(ui, p, "", |ui| ui.checkbox(&mut s.echo_target, t("conn.echo")));
+            row(ui, p, t("instr.voice"), |ui| ui.add(egui::TextEdit::singleline(&mut s.voice_name).hint_text(t("instr.voice_hint")).desired_width(180.0)));
+            hint(ui, p, t("instr.voice_note"));
             ui.add_space(6.0);
             row(ui, p, "", |ui| {
                 if button(ui, p, Some(Icon::Plug), t("conn.test"), 1, 0.0, 30.0).clicked() {
@@ -693,7 +699,93 @@ impl App {
             });
             ui.add_space(8.0);
         }
+        if section_header(ui, p, "conn-instr", t("instr.title"), true) {
+            ui.add_space(6.0);
+            self.instructions_section(ui, p, &mut s);
+            ui.add_space(8.0);
+        }
         *self.sh.settings.lock().unwrap() = s;
+    }
+
+    fn instructions_section(&mut self, ui: &mut egui::Ui, p: &Pal, s: &mut Settings) {
+        use std::hash::{Hash, Hasher};
+        row(ui, p, "", |ui| ui.checkbox(&mut s.instructions_enabled, t("instr.enabled")));
+        hint(ui, p, t("instr.about"));
+        if s.model.contains("3.5") {
+            ui.label(RichText::new(t("instr.legacy_model")).font(ui_font(11.5)).color(p.warn));
+        }
+        let (a, b) = (s.source_lang.to_uppercase(), s.target_lang.to_uppercase());
+        ui.add_enabled_ui(s.instructions_enabled, |ui| {
+            for rev in [false, true] {
+                let (from, to) = if rev { (&b, &a) } else { (&a, &b) };
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(tf("instr.text_dir", &[from, to])).font(ui_font(12.5)).color(p.text2));
+                    let field = if rev { &mut s.instructions_text_rev } else { &mut s.instructions_text };
+                    if field.trim().is_empty() && button(ui, p, None, t("instr.template"), 0, 0.0, 24.0).clicked() {
+                        *field = tf("instr.template_text", &[from, to]);
+                    }
+                });
+                let field = if rev { &mut s.instructions_text_rev } else { &mut s.instructions_text };
+                ui.add(egui::TextEdit::multiline(field).hint_text(t("instr.text_hint"))
+                    .desired_rows(3).desired_width(ui.available_width()));
+            }
+            ui.add_space(6.0);
+            ui.label(RichText::new(tf("instr.glossary", &[&a, &b])).font(ui_font(12.5)).color(p.text2));
+            ui.add(egui::TextEdit::multiline(&mut s.glossary_text).hint_text(t("instr.glossary_hint"))
+                .font(mono(12.0)).desired_rows(4).desired_width(ui.available_width()));
+            row(ui, p, t("instr.file"), |ui| {
+                ui.add(egui::TextEdit::singleline(&mut s.glossary_file).desired_width(ui.available_width() - 180.0));
+                if button(ui, p, None, t("btn.choose"), 0, 0.0, 26.0).clicked() {
+                    if let Some(f) = rfd::FileDialog::new().add_filter(t("instr.file_filter"), &["txt", "csv", "tsv", "tab"]).pick_file() {
+                        s.glossary_file = f.display().to_string();
+                        self.instr_cache = None;
+                    }
+                }
+                if !s.glossary_file.is_empty() && button(ui, p, None, t("instr.clear"), 0, 0.0, 26.0).clicked() {
+                    s.glossary_file.clear();
+                }
+            });
+            hint(ui, p, t("instr.file_hint"));
+        });
+        if !s.instructions_enabled {
+            return;
+        }
+        // зібрана інструкція для обраного в перегляді напрямку
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut self.instr_preview, t("instr.preview"));
+            if self.instr_preview {
+                ui.radio_value(&mut self.instr_preview_rev, false, format!("{a} → {b}"));
+                ui.radio_value(&mut self.instr_preview_rev, true, format!("{b} → {a}"));
+            }
+        });
+        let rev = if self.instr_preview { self.instr_preview_rev } else { s.is_reverse() };
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (&s.instructions_text, &s.instructions_text_rev, &s.glossary_text, &s.glossary_file, &s.source_lang, &s.target_lang, rev).hash(&mut h);
+        if let Ok(m) = std::fs::metadata(s.glossary_file.trim()) { m.modified().ok().hash(&mut h); m.len().hash(&mut h); }
+        let key = h.finish();
+        if self.instr_cache.as_ref().map(|c| c.0) != Some(key) {
+            let (text, info) = s.instruction_preview(rev);
+            self.instr_cache = Some((key, text, info));
+        }
+        let (_, text, info) = self.instr_cache.as_ref().unwrap();
+        if !text.is_empty() {
+            let (f, t2) = if rev { (&b, &a) } else { (&a, &b) };
+            let col = if info.approx_tokens() > 2500 || info.truncated { p.warn } else { p.text3 };
+            ui.label(RichText::new(tf("instr.stats", &[f, t2, &info.chars, &info.approx_tokens(), &info.terms, &info.keep, &info.file_sections]))
+                .font(ui_font(11.5)).color(col));
+            if info.approx_tokens() > 2500 { hint(ui, p, t("instr.too_long")); }
+            if info.truncated { ui.label(RichText::new(tf("instr.truncated", &[&crate::config::INSTRUCTION_MAX_CHARS])).font(ui_font(11.5)).color(p.warn)); }
+            if self.instr_preview {
+                let mut shown = text.clone();
+                ui.add(egui::TextEdit::multiline(&mut shown).font(mono(11.5)).interactive(false)
+                    .desired_rows(8).desired_width(ui.available_width()));
+            }
+        }
+        if let Some(e) = &info.file_error {
+            ui.label(RichText::new(tf("instr.file_error", &[e])).font(ui_font(11.5)).color(p.err));
+        }
     }
 
     // ---------------------------------------------------------------- аудіо

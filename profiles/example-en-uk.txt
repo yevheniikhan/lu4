@@ -1,0 +1,32 @@
+# STRILA: приклад профілю перекладу (англійська ⇄ українська). Усі назви вигадані.
+# Підключення: Налаштування → Підключення → Інструкції та глосарій → Файл глосарія → цей файл.
+# Розділи: [instructions en>uk], [instructions uk>en], [instructions all],
+# [glossary en-uk] (діє в обидва боки), [glossary uk>en] (лише для перекладу з української).
+# Рядок глосарія: «англійською = українською»; один термін у рядку = не перекладати.
+
+[instructions all]
+Context: meetings of the fictional company Northwind Rail about a new regional rail line: planning, procurement, public consultations.
+Keep numbers, dates and negations exact. Use a formal, neutral register.
+
+[instructions en>uk]
+Pronounce Latin-letter acronyms in Ukrainian speech letter by letter with English letter names: NWR «ен-дабл-ю-ар», KPI «кей-пі-ай».
+"Stakeholder" is always «зацікавлена сторона».
+
+[instructions uk>en]
+Use British English spelling. Ukrainian speakers may say «ен-дабл-ю-ар» or «НВР»: both mean NWR.
+
+[glossary en-uk]
+steering committee = керівний комітет
+work package = робочий пакет
+action item = доручення
+deadline = кінцевий термін
+procurement = закупівлі
+tender = тендер
+stakeholder = зацікавлена сторона
+public consultation = громадське обговорення
+feasibility study = техніко-економічне обґрунтування
+rolling stock = рухомий склад
+Northwind Rail
+NWR
+KPI
+
