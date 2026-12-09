@@ -18,7 +18,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && if [ "$ZOOM_DEB" != "none" ]; then curl -fsSL -o /tmp/zoom.deb "$ZOOM_DEB" \
          && apt-get install -y --no-install-recommends /tmp/zoom.deb && rm -f /tmp/zoom.deb; fi \
     && rm -rf /var/lib/apt/lists/*
-RUN useradd -m -u 1000 -s /bin/bash lu4
+# в ubuntu:24.04 uid 1000 зайнятий користувачем ubuntu
+RUN userdel -r ubuntu 2>/dev/null || true; useradd -m -u 1000 -s /bin/bash lu4
 COPY --from=build /src/target/release/lu4-node /opt/lu4/lu4-node
 COPY node/agent.py node/start-node.sh /opt/lu4/
 RUN chmod 755 /opt/lu4/*
