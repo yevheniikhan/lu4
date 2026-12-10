@@ -851,7 +851,7 @@ mod instruction_tests {
             let (x, i) = build_instruction(&inp(s, t, "", "", fp));
             assert!(i.file_error.is_none() && !i.truncated, "{i:?}");
             assert!(i.file_sections >= 1 && i.terms > 40, "{i:?}");
-            assert!(i.approx_tokens() < 2500, "{} tokens", i.approx_tokens());
+            assert!(i.approx_tokens() < 2500, "{s}>{t}: {} tokens", i.approx_tokens());
             assert!(x.contains("FSC"));
         }
         let (x, _) = build_instruction(&inp("en", "uk", "", "", fp));
