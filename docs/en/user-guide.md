@@ -162,7 +162,7 @@ If you have an Agent Platform express-mode key, paste it into **Express key**. N
 - **Translation voice:** empty = the model replicates each speaker's voice; a preset name such as `Kore` gives one voice.
 - **Instructions and glossary:** separate instructions for each direction, a glossary (`term = translation`, flipped
   automatically for the reverse direction) and an optional profile file with `[instructions en>uk]`,
-  `[instructions uk>en]`, `[instructions all]` and `[glossary en-uk]` sections. The bundled
+  `[instructions uk>en]`, `[instructions all]`, `[glossary en-uk]` (both ways) and `[glossary uk>en]` (one way) sections. The bundled
   `profiles/fsc-en-uk.txt` covers FSC terminology. The instruction is sent with every new connection, so it survives
   the ~10-minute connection rotations; field edits apply from the next start, profile file edits at the next rotation.
 - **API version:** `auto` works in most cases.

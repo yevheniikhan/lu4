@@ -1,6 +1,7 @@
 # lu4: профіль перекладу для зустрічей FSC (англійська ⇄ українська)
 # Підключення: Налаштування → Підключення → Інструкції та глосарій → Файл глосарія → цей файл.
-# Розділи: [instructions en>uk], [instructions uk>en], [instructions all], [glossary en-uk].
+# Розділи: [instructions en>uk], [instructions uk>en], [instructions all],
+# [glossary en-uk] (діє в обидва боки), [glossary uk>en] (лише для перекладу з української).
 # Рядок глосарія: «англійською = українською»; один термін у рядку = не перекладати.
 # Терміни звірено з українськими перекладами документів FSC на ua.fsc.org (FSC-STD-40-004, FSC-STD-50-001,
 # FSC-STD-UKR-01.1-2024, FSC-POL-01-004, FSC-STD-01-004). Файл можна вільно доповнювати.
@@ -19,6 +20,8 @@ Keep names of FSC programmes, tools and labels in English: FSC Mix, FSC 100%, FS
 Ukrainian speakers pronounce FSC as «еф-ес-сі», «ефесесі», «ФСЦ» or «ФСК»; in this context all of these mean FSC. Write FSC and say it in English letter by letter, "F-S-C".
 Use FSC without the article "the" ("FSC requires", "FSC certification", "FSC Ukraine"). Use British English spelling.
 «Утримувач сертифіката» and «власник сертифіката» both mean "certificate holder".
+Speakers often use colloquial forms and abbreviations (лісгосп, ЛВПЦ, Держлісагентство); render them with the official English terms below, not word for word.
+Translate Ukrainian forestry practice terms with standard British forestry terms (felling, thinning, clear-cut) rather than literal renderings.
 
 [glossary en-uk]
 certificate holder = утримувач сертифіката
@@ -98,3 +101,39 @@ FSC Recycled
 FSC Risk Hub
 FSC Trace
 FSC Aligned
+
+[glossary uk>en]
+# Розмовні варіанти, скорочення й лісівничі терміни, що звучать лише в українській мові
+власник сертифіката = certificate holder
+власники сертифікатів = certificate holders
+сертифікатотримач = certificate holder
+ланцюг поставок = chain of custody
+ланцюжок постачання = chain of custody
+лісова сертифікація = forest certification
+сертифікація лісоуправління = forest management certification
+сертифікація лісового господарства = forest management certification
+сертифікаційний аудит = certification audit
+коригувальні дії = corrective actions
+заява FSC = FSC claim
+етикетка FSC = FSC label
+логотип FSC = FSC logo
+ЛВПЦ = High Conservation Value Forests
+ВПЦ = High Conservation Values
+ЛГ = Forestry Management Unit
+лісгосп = Forestry Management Unit
+лісгоспи = Forestry Management Units
+лісництва = Forest Districts
+Держлісагентство = State Forest Resources Agency
+«Ліси України» = SFE "Forests of Ukraine"
+лісовпорядкування = forest management planning
+лісокористування = forest use
+рубки головного користування = final felling
+суцільна рубка = clear-cut
+вибіркова рубка = selective felling
+рубки догляду = thinning
+санітарна рубка = sanitary felling
+лісовідновлення = reforestation
+лісорозведення = afforestation
+природно-заповідний фонд = nature reserve fund
+праліси = primeval forests
+Лісовий кодекс = Forest Code

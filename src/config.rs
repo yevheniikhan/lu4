@@ -610,15 +610,25 @@ fn lang_matches(pattern: &str, code: &str) -> bool {
 }
 
 /// Заголовок розділу: `[instructions en>uk]`, `[instructions *>uk]`, `[instructions all]`,
-/// `[glossary en-uk]` (ліва колонка англійська), `[glossary]`.
+/// `[glossary en-uk]` (ліва колонка англійська, діє в обидва боки), `[glossary uk>en]` (лише для UK → EN),
+/// `[glossary]`.
 fn parse_section(line: &str, src: &str, tgt: &str) -> Option<Section> {
     let l = line.trim();
     let inner = l.strip_prefix('[')?.strip_suffix(']')?.trim().to_lowercase();
     let (kind, arg) = inner.split_once(char::is_whitespace).map(|(k, a)| (k.to_string(), a.trim().to_string())).unwrap_or((inner.clone(), String::new()));
     Some(match kind.as_str() {
         "glossary" | "глосарій" => {
-            let left = arg.split(['-', '>', '=', '/', '|']).next().map(str::trim).filter(|x| !x.is_empty()).map(str::to_string);
-            Section::Glossary(left)
+            if let Some((a, b)) = arg.split_once('>') {
+                // односторонній: лише для сесії a → b (напр. розмовні варіанти мовця)
+                if lang_matches(a, src) && lang_matches(b, tgt) {
+                    Section::Glossary(Some(src.to_string()))
+                } else {
+                    Section::Unknown
+                }
+            } else {
+                let left = arg.split(['-', '=', '/', '|']).next().map(str::trim).filter(|x| !x.is_empty()).map(str::to_string);
+                Section::Glossary(left)
+            }
         }
         "instructions" | "instruction" | "інструкції" => {
             if arg.is_empty() || arg == "all" || arg == "*" {
@@ -804,6 +814,33 @@ mod instruction_tests {
         assert_eq!(ia.file_sections, 2);
         let (b, _) = build_instruction(&inp("uk", "en", "", "", &fp));
         assert!(b.starts_with("UK to EN rules.") && b.contains("\"лісництво\" → \"Forest District\""), "{b}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn one_way_glossary_and_reverse_settings() {
+        let dir = std::env::temp_dir().join(format!("lu4-ow-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("p.txt");
+        std::fs::write(&f, "[glossary en-uk]\ncertificate holder = утримувач сертифіката\n[glossary uk>en]\nвласник сертифіката = certificate holder\nЛВПЦ = High Conservation Value Forests\n").unwrap();
+        let fp = f.to_string_lossy().to_string();
+        let (fwd, i) = build_instruction(&inp("en", "uk", "", "", &fp));
+        assert_eq!(i.terms, 1, "{fwd}");
+        assert!(!fwd.contains("ЛВПЦ") && !fwd.contains("власник"));
+        let (rev, i) = build_instruction(&inp("uk", "en", "", "", &fp));
+        assert_eq!(i.terms, 3, "{rev}");
+        assert!(rev.contains("\"власник сертифіката\" → \"certificate holder\"") && rev.contains("\"ЛВПЦ\""));
+        // реальний шлях: налаштування з напрямком reverse після effective()
+        let mut s = Settings::default();
+        s.instructions_text = "FWD".into();
+        s.instructions_text_rev = "REV".into();
+        s.glossary_text = "forest district = лісництво".into();
+        s.glossary_file = fp.clone();
+        let fw = s.effective().system_instruction().unwrap();
+        assert!(fw.starts_with("FWD") && fw.contains("\"forest district\" → \"лісництво\""), "{fw}");
+        s.direction = "reverse".into();
+        let rv = s.effective().system_instruction().unwrap();
+        assert!(rv.starts_with("REV") && rv.contains("\"лісництво\" → \"forest district\"") && rv.contains("ЛВПЦ"), "{rv}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

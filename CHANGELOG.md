@@ -5,6 +5,13 @@ All notable changes to lu4 are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.2-beta] - 2026-12-10
+
+### Added
+- One-way glossary sections in profile files (`[glossary uk>en]`), applied only to that direction.
+- FSC profile: UK → EN glossary of colloquial variants, abbreviations and forestry practice terms
+  (власник сертифіката, лісгосп, ЛВПЦ, Держлісагентство, felling types) and extra UK → EN instructions.
+
 ## [0.2.1-beta] - 2026-12-10
 
 ### Added
