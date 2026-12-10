@@ -827,6 +827,11 @@ impl App {
                 segmented(ui, p, &mut s.input_channel, &ch, None);
             });
             row(ui, p, t("aud.gain"), |ui| ui.add(egui::Slider::new(&mut s.input_gain_db, -20.0..=30.0).step_by(0.5).suffix(" dB")));
+            row(ui, p, "", |ui| ui.checkbox(&mut s.agc_enabled, t("aud.agc")));
+            if s.agc_enabled {
+                row(ui, p, t("aud.agc_max"), |ui| ui.add(egui::Slider::new(&mut s.agc_max_gain_db, 6.0..=30.0).step_by(1.0).suffix(" dB")));
+            }
+            hint(ui, p, t("aud.agc_hint"));
             row(ui, p, "", |ui| {
                 if button(ui, p, Some(Icon::Refresh), t("btn.refresh_devices"), 0, 0.0, 26.0).clicked() { refresh = true; }
                 if button(ui, p, Some(Icon::External), "VB-Audio Cable", 0, 0.0, 26.0).clicked() { let _ = open::that("https://vb-audio.com/Cable/"); }

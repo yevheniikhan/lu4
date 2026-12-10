@@ -268,7 +268,17 @@ impl Session {
 
         // ---------- вхід
         let (raw_tx, mut raw_rx) = tokio::sync::mpsc::unbounded_channel::<AudioChunk>();
-        let sink: audio::ChunkSink = Arc::new(move |c| { let _ = raw_tx.send(c); });
+        let agc = s.agc_enabled.then(|| Mutex::new(audio::Agc::new(s.agc_target_db, s.agc_max_gain_db)));
+        let ui_tx = self.tx.clone();
+        let sink: audio::ChunkSink = Arc::new(move |mut c| {
+            if let Some(a) = &agc {
+                if a.lock().unwrap().process_chunk(&mut c) {
+                    log::warn!("СТАТУС: {}", t("st.quiet_input"));
+                    let _ = ui_tx.send(UiEvent::Status(t("st.quiet_input").into(), Level::Warn));
+                }
+            }
+            let _ = raw_tx.send(c);
+        });
         let input = match s.input_kind.as_str() {
             "file" => {
                 let src_player = if s.file_play_source {

@@ -27,6 +27,91 @@ pub fn rms_db(x: &[f32]) -> f32 {
     (20.0 * s.sqrt().max(1e-6).log10()) as f32
 }
 
+/// Автоматичне вирівнювання гучності входу (AGC) для тихого чи нерівного голосу.
+/// Працює блоками по 10 мс: оцінює рівень мовлення (швидко вгору, повільно вниз), підсилення росте
+/// не швидше 5 дБ/с і лише під час мовлення (паузи й шум не «витягуються»), падає швидко;
+/// на виході м'який обмежувач, щоб гучні фрази не кліпували.
+pub struct Agc {
+    target_db: f32,
+    max_gain_db: f32,
+    speech_db: f32,
+    noise_db: f32,
+    gain_db: f32,
+    quiet_s: f32,
+    warned: bool,
+}
+
+impl Agc {
+    const BLOCK: usize = 160; // 10 мс при 16 кГц
+    const MIN_GAIN_DB: f32 = -12.0;
+
+    pub fn new(target_db: f32, max_gain_db: f32) -> Self {
+        Self { target_db, max_gain_db: max_gain_db.max(0.0), speech_db: target_db, noise_db: -70.0, gain_db: 0.0, quiet_s: 0.0, warned: false }
+    }
+
+    pub fn gain_db(&self) -> f32 {
+        self.gain_db
+    }
+
+    /// Обробляє 16-кГц моно. Повертає true один раз, коли голос лишається надто тихим навіть
+    /// на максимальному підсиленні (час підказати користувачу про мікрофон).
+    pub fn process(&mut self, x: &mut [f32]) -> bool {
+        let mut warn = false;
+        for block in x.chunks_mut(Self::BLOCK) {
+            let lvl = rms_db(block);
+            // шумова підлога: швидко вниз, повільно вгору (~1 дБ/с)
+            self.noise_db = if lvl < self.noise_db { lvl } else { (self.noise_db + 0.01).min(lvl) };
+            let speech = lvl > (self.noise_db + 9.0).max(-65.0);
+            let prev = self.gain_db;
+            if speech {
+                let k = if lvl > self.speech_db { 0.3 } else { 0.02 };
+                self.speech_db += (lvl - self.speech_db) * k;
+                let desired = (self.target_db - self.speech_db).clamp(Self::MIN_GAIN_DB, self.max_gain_db);
+                if desired < self.gain_db {
+                    self.gain_db += (desired - self.gain_db) * 0.3;
+                } else {
+                    self.gain_db += (desired - self.gain_db).min(0.05);
+                }
+                if self.speech_db + self.max_gain_db < self.target_db - 8.0 {
+                    self.quiet_s += 0.01;
+                    if self.quiet_s > 4.0 && !self.warned {
+                        self.warned = true;
+                        warn = true;
+                    }
+                } else {
+                    self.quiet_s = (self.quiet_s - 0.005).max(0.0);
+                }
+            }
+            let (g0, g1) = (10f32.powf(prev / 20.0), 10f32.powf(self.gain_db / 20.0));
+            let n = block.len().max(1) as f32;
+            for (i, v) in block.iter_mut().enumerate() {
+                let g = g0 + (g1 - g0) * (i as f32 / n);
+                *v = soft_limit(*v * g);
+            }
+        }
+        warn
+    }
+
+    /// Обробка готового фрагмента: PCM і рівень перераховуються.
+    pub fn process_chunk(&mut self, c: &mut AudioChunk) -> bool {
+        let mut x = pcm16_to_f32(&c.pcm);
+        let warn = self.process(&mut x);
+        c.pcm = f32_to_pcm16(&x);
+        c.level_db = rms_db(&x);
+        warn
+    }
+}
+
+/// М'який обмежувач: до 0.9 без змін, далі плавно до 1.0.
+fn soft_limit(v: f32) -> f32 {
+    let a = v.abs();
+    if a <= 0.9 {
+        v
+    } else {
+        v.signum() * (0.9 + 0.1 * ((a - 0.9) / 0.1).tanh())
+    }
+}
+
 pub fn f32_to_pcm16(x: &[f32]) -> Vec<u8> {
     let mut out = Vec::with_capacity(x.len() * 2);
     for v in x {
@@ -721,4 +806,37 @@ mod tests {
         let y = pcm16_to_f32(&f32_to_pcm16(&x));
         assert!(x.iter().zip(&y).all(|(a, b)| (a - b).abs() < 1e-3));
     }
+    fn tone(db: f32, secs: f32) -> Vec<f32> {
+        let a = 10f32.powf(db / 20.0) * std::f32::consts::SQRT_2;
+        (0..(16000.0 * secs) as usize).map(|i| a * (i as f32 * 2.0 * std::f32::consts::PI * 220.0 / 16000.0).sin()).collect()
+    }
+
+    #[test]
+    fn agc_lifts_quiet_and_tames_loud() {
+        let mut agc = Agc::new(-18.0, 18.0);
+        let mut q = tone(-34.0, 6.0);
+        agc.process(&mut q);
+        let tail = rms_db(&q[q.len() - 16000..]);
+        assert!((tail + 18.0).abs() < 2.0, "quiet tail {tail}");
+        let mut l = tone(-3.0, 2.0);
+        agc.process(&mut l);
+        assert!(l.iter().all(|v| v.abs() <= 1.0));
+        let tail = rms_db(&l[l.len() - 8000..]);
+        assert!(tail < -12.0, "loud tail {tail}");
+    }
+
+    #[test]
+    fn agc_does_not_pump_silence_and_warns_once() {
+        let mut agc = Agc::new(-18.0, 18.0);
+        let mut noise: Vec<f32> = (0..32000).map(|i| ((i * 7919 % 1000) as f32 / 1000.0 - 0.5) * 0.0006).collect();
+        assert!(!agc.process(&mut noise));
+        assert!(agc.gain_db() < 1.0, "gain on noise {}", agc.gain_db());
+        // мовлення з паузами: 300 мс голосу, 200 мс тиші
+        let mut very_quiet: Vec<f32> = tone(-58.0, 12.0).iter().enumerate()
+            .map(|(i, v)| if i % 8000 < 4800 { *v } else { 0.0 }).collect();
+        let mut warned = 0;
+        for c in very_quiet.chunks_mut(1600) { if agc.process(c) { warned += 1; } }
+        assert_eq!(warned, 1);
+    }
+
 }

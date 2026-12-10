@@ -187,6 +187,12 @@ Open **Audio** on the rail.
 Also: **Channel** (L+R, left only, right only) and **Gain** for quiet sources. **Refresh devices** rereads the list
 after you plug in headphones or install a cable.
 
+**Automatic level** (on by default since 0.2.3) helps when you speak quietly or unevenly: it brings quiet speech up
+to about −18 dBFS, tames loud speech without clipping and never boosts pauses or background noise. The boost rises
+smoothly (up to 5 dB per second) and is capped by **Max boost** (18 dB by default). If the voice stays too quiet,
+the status bar suggests moving closer to the microphone or raising its level in Windows. The **INPUT** meter shows
+the level after this stage, i.e. what the model hears.
+
 ### Translated voice
 
 - **Main output:** where the translation plays. For meetings this is usually `CABLE Input` (participants hear the
