@@ -30,3 +30,6 @@ Northwind Rail
 NWR
 KPI
 
+[glossary uk>en]
+ТЕО = feasibility study
+керівна група = steering committee

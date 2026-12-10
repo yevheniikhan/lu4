@@ -5,6 +5,12 @@ All notable changes to STRILA are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.2-beta] - 2026-12-10
+
+### Added
+- One-way glossary sections in profile files (`[glossary uk>en]`), applied only to that direction.
+- Example profile: a separate UK → EN glossary for colloquial variants and abbreviations, and extra UK → EN instructions.
+
 ## [0.2.1-beta] - 2026-12-10
 
 ### Added
