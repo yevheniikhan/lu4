@@ -15,10 +15,15 @@ Use a formal, neutral register.
 The acronym FSC is often misheard. "F S C", "FSE", "FCS", "SSC", "effessee", "FC", "F.S.C." in this context all mean FSC. Write it as FSC and, when speaking Ukrainian, pronounce it letter by letter as «еф-ес-сі».
 Say "FSC сертифікація" (FSC before the noun) and "сертифікат FSC". "Certificate holder" is always «утримувач сертифіката», never «власник сертифіката».
 Keep names of FSC programmes, tools and labels in English: FSC Mix, FSC 100%, FSC Recycled, FSC Risk Hub, FSC Trace, FSC Aligned.
+Pronounce Latin-letter acronyms in Ukrainian speech letter by letter with English letter names, never as a word:
+EUDR «і-ю-ді-ар», FSC «еф-ес-сі», PEFC «пі-і-еф-сі», ASI «ей-ес-ай», ISO «ай-ес-оу». In text write them in Latin letters (EUDR, FSC).
+"E-U-D-R", "EU DR", "you DR", "UDR", "EUDER" in this context all mean EUDR (EU Deforestation Regulation).
+For acronyms that have a Ukrainian term in the glossary, say the Ukrainian term instead of the letters: CoC «ланцюг постачання», FM «ведення лісового господарства», HCV «високі природоохоронні цінності», CB «орган сертифікації», DDS «заява про належну перевірку».
 
 [instructions uk>en]
 Ukrainian speakers pronounce FSC as «еф-ес-сі», «ефесесі», «ФСЦ» or «ФСК»; in this context all of these mean FSC. Write FSC and say it in English letter by letter, "F-S-C".
 Use FSC without the article "the" ("FSC requires", "FSC certification", "FSC Ukraine"). Use British English spelling.
+Ukrainian speakers say EUDR as «і-ю-ді-ар», «є-ю-ді-ар», «еудр», «ЄУДР» or «Регламент ЄС про знеліснення»: render it as EUDR and say it in English letter by letter, "E-U-D-R" (never as one word). Spell out other acronyms letter by letter too (F-S-C, P-E-F-C, A-S-I).
 «Утримувач сертифіката» and «власник сертифіката» both mean "certificate holder".
 Speakers often use colloquial forms and abbreviations (лісгосп, ЛВПЦ, Держлісагентство); render them with the official English terms below, not word for word.
 Translate Ukrainian forestry practice terms with standard British forestry terms (felling, thinning, clear-cut) rather than literal renderings.
@@ -86,6 +91,15 @@ Forestry Management Unit = лісове господарство
 Branch = філія
 SFE "Forests of Ukraine" = ДП «Ліси України»
 State Forest Resources Agency = Державне агентство лісових ресурсів України
+EU Deforestation Regulation = Регламент ЄС про знеліснення
+deforestation-free = вільний від знеліснення
+forest degradation = деградація лісів
+due diligence statement = заява про належну перевірку
+operator = оператор
+trader = трейдер
+geolocation = геолокація
+competent authority = компетентний орган
+country benchmarking = класифікація країн за рівнем ризику
 FSC Ukraine = FSC Україна
 FSC
 FSC International
@@ -137,3 +151,8 @@ FSC Aligned
 природно-заповідний фонд = nature reserve fund
 праліси = primeval forests
 Лісовий кодекс = Forest Code
+і-ю-ді-ар = EUDR
+є-ю-ді-ар = EUDR
+еудр = EUDR
+ЄУДР = EUDR
+регламент про знеліснення = EU Deforestation Regulation
