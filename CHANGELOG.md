@@ -5,6 +5,12 @@ All notable changes to lu4 are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.3-beta] - 2026-12-10
+
+### Added
+- Automatic input level (AGC), on by default: lifts quiet speech, tames loud speech with a soft limiter, does not
+  boost pauses or noise; adjustable maximum boost; a status hint when the voice stays too quiet.
+
 ## [0.2.2-beta] - 2026-12-10
 
 ### Added

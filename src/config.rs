@@ -107,6 +107,10 @@ pub struct Settings {
     pub gate_enabled: bool,
     pub gate_threshold_db: f32,
     pub gate_hang_ms: u64,
+    /// Автоматичне вирівнювання гучності входу (тихий або нерівний голос).
+    pub agc_enabled: bool,
+    pub agc_target_db: f32,
+    pub agc_max_gain_db: f32,
     // зворотний переклад
     pub direction: String,
     pub reverse_input_device: String,
@@ -226,6 +230,9 @@ impl Default for Settings {
             gate_enabled: false,
             gate_threshold_db: -50.0,
             gate_hang_ms: 1500,
+            agc_enabled: true,
+            agc_target_db: -18.0,
+            agc_max_gain_db: 18.0,
             direction: "forward".into(),
             reverse_input_device: DEV_SAME.into(),
             reverse_output_device: DEV_SAME.into(),
