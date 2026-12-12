@@ -347,6 +347,23 @@ Settings: **Sessions & prices**.
 If the network drops, STRILA reconnects with increasing back-off, buffers incoming audio meanwhile and sends it once
 the connection is back.
 
+### Timer: automatic stop and start
+
+The **Timer** section on the **Sessions & prices** page:
+
+- **Stop translation automatically** either **after a duration** (1 min to 24 h, counted from pressing Start) or
+  **at a set time** (HH:MM; if that time has already passed, it means the next day, so "00:30" works past
+  midnight). Switching direction (F8) and reconnections do not reset the count. A warning appears in the status bar
+  one minute before the stop, and the dialogue gets a "⏱ Translation stopped by the timer" marker.
+- **Start translation automatically** at a set time: **once** (switches itself off after firing), **every day**
+  or **Mon–Fri**. The start uses the current settings, including the translation direction.
+
+The two can be combined, for example start at 09:55 on weekdays and stop at 11:30. The top bar shows a
+**Timer** readout: the time left while translating, or "▶ 09:55" while waiting to start.
+
+Automatic start works only while STRILA is open. If the computer was asleep and the start is more than 10 minutes
+late, it is skipped (with a log entry) and the timer waits for the next occasion.
+
 ## 11. Cost
 
 STRILA estimates cost from seconds of audio: **tokens per second** × duration × **price per 1M tokens**

@@ -331,6 +331,17 @@ impl App {
                 let cost = self.sh.dialogue_cost();
                 readout(ui, p, t("m.dialogue_cost"), &format!("USD {cost:.3}"), p.text, 96.0)
                     .on_hover_text(t("m.dialogue_cost_hint"));
+                let tv = self.sh.timer.lock().unwrap().clone();
+                let now = chrono::Local::now().naive_local();
+                if let Some(d) = tv.stop_at.filter(|_| live_running) {
+                    let left = (d - now).num_seconds();
+                    readout(ui, p, t("m.timer"), &crate::schedule::fmt_left(left),
+                            if left <= crate::schedule::STOP_WARN_S { p.warn } else { p.text }, 64.0)
+                        .on_hover_text(tf("tmr.stop_at", &[&d.format("%H:%M"), &crate::schedule::fmt_left(left)]));
+                } else if let Some(d) = tv.next_start.filter(|_| !live_running) {
+                    readout(ui, p, t("m.timer"), &format!("▶ {}", d.format("%H:%M")), p.text2, 64.0)
+                        .on_hover_text(tf("tmr.next_start", &[&d.format("%d.%m.%Y %H:%M")]));
+                }
                 let (rot, warn) = match &metrics {
                     Some(m) if live_running && m.conn_age > 0.0 => {
                         let (t_, w) = rotation_text(&s, m.conn_age);
@@ -1108,6 +1119,11 @@ impl App {
             row(ui, p, t("ses.silence"), |ui| ui.add(egui::Slider::new(&mut s.silence_db, -80.0..=-10.0).suffix(" dB")));
             ui.add_space(8.0);
         }
+        if section_header(ui, p, "ses-timer", t("tmr.title"), true) {
+            ui.add_space(6.0);
+            self.timer_section(ui, p, &mut s);
+            ui.add_space(8.0);
+        }
         if section_header(ui, p, "ses-price", t("ses.prices"), true) {
             ui.add_space(6.0);
             row(ui, p, t("ses.tps"), |ui| ui.add(egui::DragValue::new(&mut s.audio_tokens_per_sec).range(1.0..=100.0)));
@@ -1118,6 +1134,58 @@ impl App {
             ui.add_space(8.0);
         }
         *self.sh.settings.lock().unwrap() = s;
+    }
+
+    fn timer_section(&mut self, ui: &mut egui::Ui, p: &Pal, s: &mut Settings) {
+        let time_field = |ui: &mut egui::Ui, v: &mut String| {
+            let ok = crate::schedule::parse_hhmm(v).is_some();
+            let r = ui.add(egui::TextEdit::singleline(v).desired_width(64.0).font(mono(12.5)).hint_text("09:30")
+                .text_color(if ok { p.text } else { p.err }));
+            if !ok { r.on_hover_text(t("tmr.bad_time")); }
+            ok
+        };
+        let view = self.sh.timer.lock().unwrap().clone();
+        let now = chrono::Local::now().naive_local();
+        // автозупинка
+        row(ui, p, "", |ui| ui.checkbox(&mut s.timer_stop_enabled, t("tmr.stop")));
+        if s.timer_stop_enabled {
+            row(ui, p, t("tmr.mode"), |ui| {
+                let o = [("after", t("tmr.mode_after").to_string()), ("at", t("tmr.mode_at").to_string())];
+                segmented(ui, p, &mut s.timer_stop_mode, &o, None)
+            });
+            let ok = if s.timer_stop_mode == "at" {
+                row(ui, p, t("tmr.at"), |ui| time_field(ui, &mut s.timer_stop_at))
+            } else {
+                row(ui, p, t("tmr.after"), |ui| {
+                    ui.add(egui::DragValue::new(&mut s.timer_stop_after_min).range(1..=1440).speed(1.0).suffix(" min"));
+                    let m = s.timer_stop_after_min;
+                    ui.label(RichText::new(format!("= {}:{:02}", m / 60, m % 60)).font(mono(11.5)).color(p.text3));
+                });
+                true
+            };
+            if !ok {
+                hint(ui, p, t("tmr.bad_time"));
+            } else if let Some(d) = view.stop_at {
+                hint(ui, p, &tf("tmr.stop_at", &[&d.format("%H:%M"), &crate::schedule::fmt_left((d - now).num_seconds())]));
+            }
+        }
+        ui.add_space(4.0);
+        // автозапуск
+        row(ui, p, "", |ui| ui.checkbox(&mut s.timer_start_enabled, t("tmr.start")));
+        if s.timer_start_enabled {
+            let ok = row(ui, p, t("tmr.at"), |ui| time_field(ui, &mut s.timer_start_at));
+            row(ui, p, t("tmr.repeat"), |ui| {
+                let o = [("once", t("tmr.once").to_string()), ("daily", t("tmr.daily").to_string()),
+                         ("weekdays", t("tmr.weekdays").to_string())];
+                segmented(ui, p, &mut s.timer_start_repeat, &o, None)
+            });
+            if !ok {
+                hint(ui, p, t("tmr.bad_time"));
+            } else if let Some(d) = view.next_start {
+                hint(ui, p, &tf("tmr.next_start", &[&d.format("%d.%m.%Y %H:%M")]));
+            }
+        }
+        hint(ui, p, t("tmr.hint"));
     }
 
     // ---------------------------------------------------------------- діалог

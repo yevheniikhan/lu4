@@ -10,6 +10,8 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
+use chrono::NaiveDateTime;
+use crate::schedule::{self, Due};
 
 pub const OVERLAY_ID: &str = "strila-subtitles";
 pub const PANEL_ID: &str = "strila-panel";
@@ -92,6 +94,16 @@ pub struct Shared {
     pub secrets: Arc<Secrets>,
     pub restart_pending: AtomicBool,
     pub ctx: OnceLock<egui::Context>,
+    /// Коли користувач натиснув «Старт» (зміна напрямку й ротація з'єднань не скидають; потрібно для таймера).
+    pub run_origin: Mutex<Option<NaiveDateTime>>,
+    pub timer: Mutex<TimerView>,
+}
+
+/// Що показати про таймер в інтерфейсі.
+#[derive(Clone, Default, PartialEq)]
+pub struct TimerView {
+    pub stop_at: Option<NaiveDateTime>,
+    pub next_start: Option<NaiveDateTime>,
 }
 
 impl Shared {
@@ -105,6 +117,8 @@ impl Shared {
             secrets: Arc::new(Secrets::new()),
             restart_pending: AtomicBool::new(false),
             ctx: OnceLock::new(),
+            run_origin: Mutex::new(None),
+            timer: Mutex::new(TimerView::default()),
         })
     }
 
@@ -158,6 +172,7 @@ impl Shared {
             self.status(err, Level::Error);
             return;
         }
+        self.run_origin.lock().unwrap().get_or_insert_with(|| chrono::Local::now().naive_local());
         {
             let mut live = self.live.lock().unwrap();
             live.starting = true;
@@ -254,6 +269,9 @@ pub fn spawn_pump(shared: Arc<Shared>, rx: std::sync::mpsc::Receiver<UiEvent>) {
                             live.metrics = None;
                             live.levels = (-120.0, -120.0);
                             restart = shared.restart_pending.swap(false, Ordering::Relaxed);
+                            if !restart {
+                                *shared.run_origin.lock().unwrap() = None;
+                            }
                         }
                     }
                 }
@@ -265,4 +283,78 @@ pub fn spawn_pump(shared: Arc<Shared>, rx: std::sync::mpsc::Receiver<UiEvent>) {
             shared.repaint_all();
         }
     }).expect("pump thread");
+}
+
+/// Потік таймера: раз на секунду перевіряє автозапуск і автозупинку перекладу.
+pub fn spawn_timer(shared: Arc<Shared>) {
+    std::thread::Builder::new().name("timer".into()).spawn(move || {
+        let mut armed: Option<NaiveDateTime> = None;
+        let mut sig = String::new();
+        let mut warned_for: Option<NaiveDateTime> = None;
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(1000));
+            let now = chrono::Local::now().naive_local();
+            let s = shared.settings.lock().unwrap().clone();
+
+            // автозапуск
+            let new_sig = format!("{}|{}|{}", s.timer_start_enabled, s.timer_start_at.trim(), s.timer_start_repeat);
+            if new_sig != sig {
+                sig = new_sig;
+                armed = schedule::next_start(now, &s);
+            }
+            if let Some(a) = armed {
+                let due = schedule::start_due(a, now);
+                if due != Due::NotYet {
+                    let at = a.format("%H:%M").to_string();
+                    if due == Due::Missed {
+                        shared.status(tf("tmr.missed", &[&at]), Level::Warn);
+                    } else if shared.is_running() {
+                        shared.live.lock().unwrap().log(t("tmr.already"));
+                    } else {
+                        shared.live.lock().unwrap().log(t("tmr.started"));
+                        shared.start();
+                    }
+                    if schedule::Repeat::from_code(&s.timer_start_repeat) == schedule::Repeat::Once {
+                        shared.settings.lock().unwrap().timer_start_enabled = false;
+                        shared.save_settings();
+                        armed = None;
+                        sig.clear();
+                    } else {
+                        armed = schedule::next_start(now, &s);
+                    }
+                }
+            }
+
+            // автозупинка
+            let running = shared.is_running() || shared.live.lock().unwrap().running;
+            let origin = *shared.run_origin.lock().unwrap();
+            let stop_at = origin.filter(|_| running).and_then(|o| schedule::stop_deadline(o, &s));
+            if let Some(d) = stop_at {
+                let left = (d - now).num_seconds();
+                if left <= 0 {
+                    {
+                        let mut live = shared.live.lock().unwrap();
+                        live.add_event_line(format!("⏱ {} · {}", t("tmr.stopped"), chrono::Local::now().format("%H:%M:%S")), s.is_reverse());
+                    }
+                    shared.stop();
+                    shared.status(t("tmr.stopped").into(), Level::Ok);
+                } else if left <= schedule::STOP_WARN_S && warned_for != Some(d) {
+                    warned_for = Some(d);
+                    shared.status(tf("tmr.warn", &[&schedule::fmt_left(left)]), Level::Warn);
+                }
+            }
+
+            let view = TimerView { stop_at, next_start: armed };
+            let active = view.stop_at.is_some() || view.next_start.is_some();
+            let changed = {
+                let mut v = shared.timer.lock().unwrap();
+                let c = *v != view;
+                *v = view;
+                c
+            };
+            if active || changed {
+                shared.repaint_all();
+            }
+        }
+    }).expect("timer thread");
 }

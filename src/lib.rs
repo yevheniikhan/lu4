@@ -11,6 +11,7 @@ pub mod media;
 pub mod mqtt;
 pub mod refine;
 pub mod report;
+pub mod schedule;
 pub mod secrets;
 pub mod tools;
 pub mod transcribe;

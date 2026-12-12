@@ -129,6 +129,14 @@ pub struct Settings {
     pub rotate_hard_min: f64,
     pub overlap_drain_s: f64,
     pub silence_db: f32,
+    // таймер: автозупинка ("after" через N хв або "at" о годині) і автозапуск ("once", "daily", "weekdays")
+    pub timer_stop_enabled: bool,
+    pub timer_stop_mode: String,
+    pub timer_stop_after_min: u32,
+    pub timer_stop_at: String,
+    pub timer_start_enabled: bool,
+    pub timer_start_at: String,
+    pub timer_start_repeat: String,
     // аудіо
     pub input_kind: String,
     pub input_device: String,
@@ -293,6 +301,13 @@ impl Default for Settings {
             rotate_hard_min: 9.3,
             overlap_drain_s: 3.0,
             silence_db: -45.0,
+            timer_stop_enabled: false,
+            timer_stop_mode: "after".into(),
+            timer_stop_after_min: 60,
+            timer_stop_at: "18:00".into(),
+            timer_start_enabled: false,
+            timer_start_at: "09:00".into(),
+            timer_start_repeat: "once".into(),
             input_kind: "device".into(),
             input_device: DEV_DEFAULT.into(),
             loopback_device: DEV_DEFAULT.into(),
@@ -452,6 +467,13 @@ impl Settings {
         // одне з'єднання Live API живе ~10 хв (GoAway приходить приблизно за 60 с до розриву)
         self.rotate_hard_min = self.rotate_hard_min.clamp(1.0, 9.8);
         self.rotate_soft_min = self.rotate_soft_min.clamp(0.5, self.rotate_hard_min);
+        self.timer_stop_after_min = self.timer_stop_after_min.clamp(1, 24 * 60);
+        if !["after", "at"].contains(&self.timer_stop_mode.as_str()) {
+            self.timer_stop_mode = "after".into();
+        }
+        if !["once", "daily", "weekdays"].contains(&self.timer_start_repeat.as_str()) {
+            self.timer_start_repeat = "once".into();
+        }
         if self.config_rev < 1 {
             // 0.2.1: нова модель за замовчуванням; чужий вибір моделі не чіпаємо
             if self.model.trim() == LEGACY_MODEL || self.model.trim().is_empty() {

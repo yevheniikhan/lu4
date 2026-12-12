@@ -5,6 +5,14 @@ All notable changes to STRILA are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.1-beta] - 2026-12-12
+
+### Added
+- Timer (Sessions & prices): stop translation automatically after a duration or at a set time, and start it
+  automatically at a set time once, every day or Mon–Fri. Warning one minute before the stop, a marker in the
+  dialogue, a Timer readout in the top bar. The count runs from pressing Start and survives direction switches
+  and reconnections; a start more than 10 min late (computer asleep) is skipped.
+
 ## [0.3.0-beta] - 2026-12-12
 
 ### Added

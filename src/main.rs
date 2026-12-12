@@ -13,6 +13,8 @@ fn main() -> eframe::Result<()> {
     let shared = ui::state::Shared::new(settings);
     // події контролера -> спільний стан (окремий потік)
     ui::state::spawn_pump(shared.clone(), shared.ctrl.take_rx());
+    // автозапуск і автозупинка за таймером
+    ui::state::spawn_timer(shared.clone());
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
