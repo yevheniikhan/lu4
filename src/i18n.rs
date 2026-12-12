@@ -129,7 +129,11 @@ const STRINGS: &[(&str, &str, &str)] = &[
     ("instr.template", "Вставити шаблон", "Insert template"),
     ("instr.template_text", "You are interpreting a live meeting from {0} into {1}.\nTopic: <describe the meeting, speakers and their roles>.\nUse a formal register and address the audience politely.\nTranslate faithfully: keep numbers, dates, names and negations exact; do not add or omit content.", "You are interpreting a live meeting from {0} into {1}.\nTopic: <describe the meeting, speakers and their roles>.\nUse a formal register and address the audience politely.\nTranslate faithfully: keep numbers, dates, names and negations exact; do not add or omit content."),
     ("instr.glossary", "Глосарій {0} → {1}: один термін у рядку", "Glossary {0} → {1}: one term per line"),
-    ("instr.glossary_hint", "steering committee = керівний комітет\naction item = доручення\nNorthwind Rail", "steering committee = керівний комітет\naction item = доручення\nNorthwind Rail"),
+    ("instr.glossary_hint", "steering committee = керівний комітет
+action item = доручення
+Northwind Rail", "steering committee = керівний комітет
+action item = доручення
+Northwind Rail"),
     ("instr.file", "Файл глосарія", "Glossary file"),
     ("instr.file_filter", "Глосарій (txt, csv, tsv)", "Glossary (txt, csv, tsv)"),
     ("instr.clear", "Прибрати", "Remove"),
