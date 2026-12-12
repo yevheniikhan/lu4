@@ -1,6 +1,6 @@
 [package]
 name = "strila"
-version = "0.2.3-beta"
+version = "0.3.0-beta"
 edition = "2021"
 description = "STRILA: live EN<->UK speech translation with Gemini Live Translate"
 repository = "https://github.com/yevheniikhan/strila"
@@ -49,6 +49,9 @@ sha2 = "0.10"
 rfd = { version = "=0.15.3", optional = true, default-features = false, features = ["xdg-portal", "tokio"] }
 open = "5"
 html-escape = "0.2"
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
+rumqttc = { version = "0.25", default-features = false, features = ["use-native-tls"] }
 
 [target.'cfg(windows)'.dependencies]
 keyring = { version = "=3.6.2", features = ["windows-native"] }

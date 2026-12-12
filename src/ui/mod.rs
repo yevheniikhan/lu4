@@ -2,6 +2,7 @@
 pub mod fonts;
 pub mod overlay;
 pub mod state;
+mod transcribe_page;
 pub mod widgets;
 
 use crate::audio;
@@ -17,20 +18,21 @@ use std::sync::Arc;
 use std::time::Duration;
 use widgets::*;
 
-const LANGS: &[&str] = &["uk", "en", "pl", "de", "fr", "es", "it", "pt", "cs", "sk", "ro", "lt", "lv", "et", "hu", "bg",
+pub(crate) const LANGS: &[&str] = &["uk", "en", "pl", "de", "fr", "es", "it", "pt", "cs", "sk", "ro", "lt", "lv", "et", "hu", "bg",
                          "nl", "sv", "fi", "da", "no", "tr", "ja", "zh", "ko", "ar", "hi", "ka"];
 /// Скільки останніх рядків показувати в транскрипті (решта у файлах діалогу).
 const TRANSCRIPT_TAIL: usize = 300;
 const MODELS: &[&str] = &["gemini-4-live-translate", "gemini-3.5-live-translate-preview"];
 
 #[derive(Clone, Copy, PartialEq)]
-enum Page { Connection, Audio, Subtitles, Session, Dialogue, Log }
+enum Page { Connection, Audio, Subtitles, Session, Dialogue, Transcribe, Log }
 
 impl Page {
-    fn all() -> [(Page, Icon, &'static str); 6] {
+    fn all() -> [(Page, Icon, &'static str); 7] {
         [(Page::Connection, Icon::Key, "nav.connection"), (Page::Audio, Icon::Mic, "nav.audio"),
          (Page::Subtitles, Icon::Subtitles, "nav.subtitles"), (Page::Session, Icon::Clock, "nav.sessions"),
-         (Page::Dialogue, Icon::Document, "nav.dialogue"), (Page::Log, Icon::List, "nav.log")]
+         (Page::Dialogue, Icon::Document, "nav.dialogue"), (Page::Transcribe, Icon::Tone, "nav.transcribe"),
+         (Page::Log, Icon::List, "nav.log")]
     }
 }
 
@@ -48,6 +50,13 @@ pub struct App {
     instr_cache: Option<(u64, String, crate::config::InstructionInfo)>,
     instr_preview: bool,
     instr_preview_rev: bool,
+    trn_job: crate::transcribe::Job,
+    tool_msg: Arc<std::sync::Mutex<String>>,
+    tool_busy: Arc<std::sync::atomic::AtomicBool>,
+    tool_versions: Option<(Option<String>, Option<String>)>,
+    gloss_from_text: bool,
+    mqtt_password: String,
+    gloss_result: Arc<std::sync::Mutex<Option<String>>>,
 }
 
 /// Піктограма вікна й панелі задач: білий квадрат із чорним знаком «еквалайзер» і тонкою сірою рамкою,
@@ -89,11 +98,15 @@ impl App {
         let _ = sh.ctx.set(cc.egui_ctx.clone());
         *sh.ctrl.repaint.lock().unwrap() = Some(cc.egui_ctx.clone());
         let gemini_key = sh.secrets.get(GEMINI_KEY);
+        let mqtt_password = sh.secrets.get(crate::mqtt::PASSWORD_SECRET);
         let vertex_key = sh.secrets.get(VERTEX_KEY);
         let need_setup = gemini_key.is_empty() && vertex_key.is_empty() && sh.settings.lock().unwrap().backend == BACKEND_GEMINI_KEY;
         let mut app = Self {
             sh, fonts, insp: if need_setup { Some(Page::Connection) } else { None },
             gemini_key, vertex_key, show_key: false, inputs: vec![], outputs: vec![], applied_theme: None, instr_cache: None, instr_preview: false, instr_preview_rev: false,
+            trn_job: Default::default(), tool_msg: Default::default(), tool_busy: Default::default(), tool_versions: None,
+            gloss_from_text: false, gloss_result: Default::default(),
+            mqtt_password,
         };
         app.refresh_devices();
         app.demo_from_env();
@@ -111,7 +124,8 @@ impl App {
         if let Ok(p) = std::env::var("STRILA_PAGE") {
             self.insp = match p.as_str() {
                 "connection" => Some(Page::Connection), "audio" => Some(Page::Audio), "subtitles" => Some(Page::Subtitles),
-                "session" => Some(Page::Session), "dialogue" => Some(Page::Dialogue), "log" => Some(Page::Log), _ => None,
+                "session" => Some(Page::Session), "dialogue" => Some(Page::Dialogue), "transcribe" => Some(Page::Transcribe),
+                "log" => Some(Page::Log), _ => None,
             };
         }
         if std::env::var("STRILA_DEMO").is_err() {
@@ -554,6 +568,7 @@ impl App {
                         Page::Subtitles => self.page_subtitles(ui, p),
                         Page::Session => self.page_session(ui, p),
                         Page::Dialogue => self.page_dialogue(ui, p),
+                        Page::Transcribe => self.page_transcribe(ui, p),
                         Page::Log => self.page_log(ui, p),
                     }
                 });
@@ -1039,6 +1054,40 @@ impl App {
             row(ui, p, "", |ui| ui.checkbox(&mut s.floating_show_elapsed, t("sub.panel_time")));
             ui.add_space(8.0);
         }
+        if section_header(ui, p, "sub-mqtt", t("mq.title"), false) {
+            ui.add_space(6.0);
+            row(ui, p, "", |ui| ui.checkbox(&mut s.mqtt_enabled, t("mq.enabled")));
+            row(ui, p, t("mq.host"), |ui| ui.add(egui::TextEdit::singleline(&mut s.mqtt_host).hint_text("broker.example.org").desired_width(ui.available_width())));
+            row(ui, p, t("mq.port"), |ui| ui.add(egui::DragValue::new(&mut s.mqtt_port).range(1..=65535)));
+            row(ui, p, "", |ui| {
+                let was = s.mqtt_tls;
+                ui.checkbox(&mut s.mqtt_tls, t("mq.tls"));
+                if s.mqtt_tls != was { s.mqtt_port = if s.mqtt_tls { 8883 } else { 1883 }; }
+            });
+            row(ui, p, t("mq.user"), |ui| ui.add(egui::TextEdit::singleline(&mut s.mqtt_user).desired_width(ui.available_width())));
+            row(ui, p, t("mq.password"), |ui| {
+                let r = ui.add(egui::TextEdit::singleline(&mut self.mqtt_password).password(true).hint_text(t("mq.password_hint")).desired_width(ui.available_width()));
+                if r.lost_focus() || r.changed() {
+                    self.sh.secrets.set(crate::mqtt::PASSWORD_SECRET, &self.mqtt_password);
+                }
+            });
+            row(ui, p, t("mq.topic"), |ui| ui.add(egui::TextEdit::singleline(&mut s.mqtt_topic).font(mono(12.0)).desired_width(ui.available_width())));
+            row(ui, p, t("mq.client"), |ui| ui.add(egui::TextEdit::singleline(&mut s.mqtt_client_id).hint_text("strila-…").desired_width(ui.available_width())));
+            let q = [("0", "0".to_string()), ("1", "1".to_string()), ("2", "2".to_string())];
+            let mut qs = s.mqtt_qos.to_string();
+            row(ui, p, t("mq.qos"), |ui| segmented(ui, p, &mut qs, &q, None));
+            s.mqtt_qos = qs.parse().unwrap_or(0);
+            row(ui, p, "", |ui| ui.checkbox(&mut s.mqtt_partials, t("mq.partials")));
+            let busy = self.tool_busy.load(std::sync::atomic::Ordering::Relaxed);
+            if ui.add_enabled(!busy && !s.mqtt_host.trim().is_empty(), egui::Button::new(t("mq.test"))).clicked() {
+                let cfg = crate::mqtt::MqttCfg::from_settings(&s, self.mqtt_password.clone());
+                self.tool_task(move |_| crate::mqtt::test(cfg).map(|_| t("mq.ok").to_string()));
+            }
+            let msg = self.tool_msg.lock().unwrap().clone();
+            if !msg.is_empty() { hint(ui, p, &msg); }
+            hint(ui, p, t("mq.hint"));
+            ui.add_space(8.0);
+        }
         *self.sh.settings.lock().unwrap() = s;
     }
 
@@ -1053,8 +1102,8 @@ impl App {
             });
             hint(ui, p, if s.session_strategy == "overlap" { t("ses.overlap") } else { t("ses.resume") });
             row(ui, p, "", |ui| ui.checkbox(&mut s.use_compression, t("ses.compression")));
-            row(ui, p, t("ses.soft"), |ui| ui.add(egui::Slider::new(&mut s.rotate_soft_min, 1.0..=14.0).step_by(0.1).suffix(" min")));
-            row(ui, p, t("ses.hard"), |ui| ui.add(egui::Slider::new(&mut s.rotate_hard_min, 1.0..=14.5).step_by(0.1).suffix(" min")));
+            row(ui, p, t("ses.soft"), |ui| ui.add(egui::Slider::new(&mut s.rotate_soft_min, 1.0..=9.5).step_by(0.1).suffix(" min")));
+            row(ui, p, t("ses.hard"), |ui| ui.add(egui::Slider::new(&mut s.rotate_hard_min, 1.0..=9.8).step_by(0.1).suffix(" min")));
             row(ui, p, t("ses.drain"), |ui| ui.add(egui::Slider::new(&mut s.overlap_drain_s, 0.5..=10.0).step_by(0.5).suffix(" s")));
             row(ui, p, t("ses.silence"), |ui| ui.add(egui::Slider::new(&mut s.silence_db, -80.0..=-10.0).suffix(" dB")));
             ui.add_space(8.0);

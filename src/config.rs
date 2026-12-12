@@ -79,6 +79,48 @@ pub struct Settings {
     pub voice_name: String,
     #[serde(default = "rev_zero")]
     pub config_rev: u32,
+    // транскрибування файлів і посилань
+    pub trn_source: String,
+    pub trn_file: String,
+    pub trn_url: String,
+    pub trn_language: String,
+    pub trn_diarization: bool,
+    pub trn_timestamps: bool,
+    pub trn_smart: bool,
+    pub trn_use_glossary: bool,
+    pub trn_proofread: bool,
+    pub trn_search: bool,
+    pub trn_context: String,
+    pub trn_summary_short: bool,
+    pub trn_summary_detailed: bool,
+    pub trn_summary_lang: String,
+    pub trn_text_model: String,
+    pub trn_thinking: String,
+    pub trn_pdf_engine: String,
+    pub trn_keep_audio: bool,
+    pub trn_glossary_file: String,
+    pub trn_gloss_topic: String,
+    pub trn_translate: bool,
+    pub trn_dub: bool,
+    pub trn_target_lang: String,
+    pub trn_review: bool,
+    pub trn_tts_model: String,
+    pub trn_tts_voice: String,
+    pub trn_speaker_voices: String,
+    pub trn_tts_style: String,
+    pub trn_max_speed: f32,
+    pub trn_bg_volume: f32,
+    pub trn_keep_original: bool,
+    // трансляція субтитрів через MQTT
+    pub mqtt_enabled: bool,
+    pub mqtt_host: String,
+    pub mqtt_port: u16,
+    pub mqtt_tls: bool,
+    pub mqtt_user: String,
+    pub mqtt_topic: String,
+    pub mqtt_client_id: String,
+    pub mqtt_qos: u8,
+    pub mqtt_partials: bool,
     // сесії
     pub session_strategy: String,
     pub use_compression: bool,
@@ -204,6 +246,46 @@ impl Default for Settings {
             glossary_file: String::new(),
             voice_name: String::new(),
             config_rev: CONFIG_REV,
+            trn_source: "file".into(),
+            trn_file: String::new(),
+            trn_url: String::new(),
+            trn_language: "auto".into(),
+            trn_diarization: true,
+            trn_timestamps: true,
+            trn_smart: false,
+            trn_use_glossary: true,
+            trn_proofread: true,
+            trn_search: true,
+            trn_context: String::new(),
+            trn_summary_short: true,
+            trn_summary_detailed: false,
+            trn_summary_lang: "uk".into(),
+            trn_text_model: "gemini-4-hydrogen".into(),
+            trn_thinking: "medium".into(),
+            trn_pdf_engine: "auto".into(),
+            trn_keep_audio: false,
+            trn_glossary_file: String::new(),
+            trn_gloss_topic: String::new(),
+            trn_translate: false,
+            trn_dub: false,
+            trn_target_lang: "uk".into(),
+            trn_review: true,
+            trn_tts_model: "gemini-3.8-flash-tts".into(),
+            trn_tts_voice: "Charon".into(),
+            trn_speaker_voices: "Charon, Kore, Iapetus, Erinome".into(),
+            trn_tts_style: "clear, calm, natural documentary narration".into(),
+            trn_max_speed: 1.3,
+            trn_bg_volume: 0.12,
+            trn_keep_original: true,
+            mqtt_enabled: false,
+            mqtt_host: String::new(),
+            mqtt_port: 1883,
+            mqtt_tls: false,
+            mqtt_user: String::new(),
+            mqtt_topic: "strila/subtitles".into(),
+            mqtt_client_id: String::new(),
+            mqtt_qos: 0,
+            mqtt_partials: false,
             session_strategy: "overlap".into(),
             use_compression: true,
             compression_trigger_tokens: 0,
@@ -367,6 +449,9 @@ impl Settings {
     }
 
     fn sanitised(mut self) -> Self {
+        // одне з'єднання Live API живе ~10 хв (GoAway приходить приблизно за 60 с до розриву)
+        self.rotate_hard_min = self.rotate_hard_min.clamp(1.0, 9.8);
+        self.rotate_soft_min = self.rotate_soft_min.clamp(0.5, self.rotate_hard_min);
         if self.config_rev < 1 {
             // 0.2.1: нова модель за замовчуванням; чужий вибір моделі не чіпаємо
             if self.model.trim() == LEGACY_MODEL || self.model.trim().is_empty() {
@@ -419,6 +504,40 @@ impl Settings {
             text: if reverse { &self.instructions_text_rev } else { &self.instructions_text },
             glossary: &self.glossary_text, file: &self.glossary_file,
         })
+    }
+
+    /// Терміни з поля й файлу глосарія (обидві колонки, без розділів інструкцій) для словника розпізнавання.
+    pub fn glossary_terms(&self, limit: usize) -> Vec<String> {
+        let mut lines: Vec<String> = self.glossary_text.lines().map(String::from).collect();
+        if let Ok(b) = std::fs::read(self.glossary_file.trim()) {
+            let mut in_instr = false;
+            for l in String::from_utf8_lossy(&b).lines() {
+                let t = l.trim();
+                if t.starts_with('[') && t.ends_with(']') {
+                    in_instr = t.to_lowercase().contains("instruction") || t.contains("інструкц");
+                    continue;
+                }
+                if !in_instr {
+                    lines.push(l.to_string());
+                }
+            }
+        }
+        let mut seen = std::collections::HashSet::new();
+        let mut out = vec![];
+        for l in lines {
+            if let Some((a, b)) = parse_glossary_line(&l) {
+                for term in std::iter::once(a).chain(b) {
+                    if term.chars().count() <= 60 && seen.insert(term.to_lowercase()) {
+                        out.push(term);
+                    }
+                }
+            }
+            if out.len() >= limit {
+                break;
+            }
+        }
+        out.truncate(limit);
+        out
     }
 
     /// Готовий голос або None (відтворення голосу мовця).
@@ -849,6 +968,17 @@ mod instruction_tests {
         let rv = s.effective().system_instruction().unwrap();
         assert!(rv.starts_with("REV") && rv.contains("\"робочий пакет\" → \"work package\"") && rv.contains("ТЕО"), "{rv}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn glossary_terms_skip_instructions() {
+        let mut s = Settings::default();
+        s.glossary_text = "NWR\nrolling stock = рухомий склад".into();
+        let t = s.glossary_terms(100);
+        assert_eq!(t, vec!["NWR", "rolling stock", "рухомий склад"]);
+        s.glossary_file = concat!(env!("CARGO_MANIFEST_DIR"), "/profiles/example-en-uk.txt").into();
+        let t = s.glossary_terms(1000);
+        assert!(t.iter().any(|x| x == "керівний комітет") && !t.iter().any(|x| x.starts_with("Context:")), "{t:?}");
     }
 
     #[test]

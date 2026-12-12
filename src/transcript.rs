@@ -262,6 +262,20 @@ impl DialogueStore {
         });
     }
 
+    /// Діалог як транскрипт для вичитки й підсумків: оригінальні фрази обох напрямків у часовому порядку,
+    /// «мовець» = мова фрази. Переклади не входять: підсумок робиться з того, що сказали люди.
+    pub fn to_transcript(&self, title: &str) -> crate::transcribe::Transcript {
+        let mut es: Vec<&Entry> = self.entries.iter().filter(|e| e.kind == Kind::Original && !e.text.trim().is_empty()).collect();
+        es.sort_by(|a, b| a.start.partial_cmp(&b.start).unwrap_or(std::cmp::Ordering::Equal));
+        let t0 = if self.t0 > 0.0 { self.t0 } else { es.first().map(|e| e.start).unwrap_or(0.0) };
+        let segments: Vec<crate::transcribe::Segment> = es.iter().map(|e| crate::transcribe::Segment {
+            start: (e.start - t0).max(0.0), end: (e.end - t0).max(0.0), speaker: e.lang.to_uppercase(), text: e.text.trim().to_string(),
+        }).collect();
+        let duration_s = segments.last().map(|s| s.end).unwrap_or(0.0);
+        crate::transcribe::Transcript { title: title.to_string(), source: self.folder.as_ref().map(|f| f.display().to_string()).unwrap_or_default(),
+                                        language: String::new(), duration_s, timed: true, segments }
+    }
+
     pub fn translated_lines(&self) -> usize {
         self.entries.iter().filter(|e| e.kind == Kind::Translation).count()
     }

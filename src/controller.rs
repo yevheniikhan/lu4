@@ -91,8 +91,20 @@ impl Controller {
         self.paused.store(false, Ordering::Relaxed);
         self.voice.store(s.voice_enabled, Ordering::Relaxed);
         *self.volumes.lock().unwrap() = Volumes::from(&s);
+        let mqtt = if s.mqtt_enabled {
+            match crate::mqtt::Publisher::start(crate::mqtt::MqttCfg::from_settings(&s, secrets.get(crate::mqtt::PASSWORD_SECRET))) {
+                Ok(p) => {
+                    p.state(true, &format!("{}>{}", s.source_lang, s.target_lang));
+                    Some(p)
+                }
+                Err(e) => {
+                    let _ = self.tx.send(UiEvent::Status(tf("st.mqtt_err", &[&e]), Level::Warn));
+                    None
+                }
+            }
+        } else { None };
         let sess = Session {
-            s, dialogue, secrets, endpoint,
+            s, dialogue, secrets, endpoint, mqtt,
             tx: self.tx.clone(),
             stop: self.stop.clone(),
             paused: self.paused.clone(),
@@ -160,6 +172,15 @@ struct Session {
     voice: Arc<AtomicBool>,
     volumes: Arc<Mutex<Volumes>>,
     repaint: Arc<Mutex<Option<egui::Context>>>,
+    mqtt: Option<crate::mqtt::Publisher>,
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        if let Some(m) = &self.mqtt {
+            m.state(false, &format!("{}>{}", self.s.source_lang, self.s.target_lang));
+        }
+    }
 }
 
 enum InputHandle {
@@ -169,6 +190,17 @@ enum InputHandle {
 
 impl Session {
     fn ui(&self, e: UiEvent) {
+        if let Some(m) = &self.mqtt {
+            let dir = format!("{}>{}", self.s.source_lang, self.s.target_lang);
+            match &e {
+                UiEvent::Line { ch, text, wall, lang } => m.line(*ch == Ch::Src, false, lang, &dir, text, *wall),
+                UiEvent::Partial { ch, text } if self.s.mqtt_partials && !text.is_empty() => {
+                    let lang = if *ch == Ch::Src { &self.s.source_lang } else { &self.s.target_lang };
+                    m.line(*ch == Ch::Src, true, lang, &dir, text, crate::transcript::now_unix());
+                }
+                _ => {}
+            }
+        }
         if let UiEvent::Status(s, l) = &e {
             match l {
                 Level::Error => log::error!("СТАТУС: {s}"),

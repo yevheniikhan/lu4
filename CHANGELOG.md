@@ -5,6 +5,26 @@ All notable changes to STRILA are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0-beta] - 2026-12-12
+
+### Added
+- Transcription page (docs/uk/transcription.md): audio/video files, links (yt-dlp, audio only) or the current dialogue;
+  conversion to Opus 32 kbps mono before upload (~14 MB per hour); Gemini Transcribe 1 with word timestamps,
+  speaker identification, language hints and a term vocabulary; txt/md/srt/json output, saved after every part.
+- Smart proofreading with Gemini 4: a context pass (with optional Google Search) finds likely misrecognised names
+  and terms, a correction pass fixes only those; report corrections.md with sources.
+- Short and detailed summaries with strict no-filler style rules, saved as .md, .txt and .pdf
+  (XeLaTeX/LuaLaTeX if installed, otherwise Microsoft Edge headless printing).
+- Translation of transcripts with the profile instructions and glossary, an optional reviser pass,
+  and dubbing with Gemini 3.8 TTS: per-speaker voices, timing fitted to the original (atempo up to a limit),
+  video copied without re-encoding, translated track first, original second, translated subtitles track.
+- Glossary builder with Google Search (topic and/or transcript), saved in the profile format.
+- Subtitle broadcasting over MQTT (TLS, credentials in the OS store, JSON per line, retained status, last will).
+- Tools management: ffmpeg and yt-dlp downloaded from official GitHub releases with SHA-256 checks.
+
+### Changed
+- Rotation limits capped at the ~10-minute Live API connection lifetime (hard ≤ 9.8 min).
+
 ## [0.2.3-beta] - 2026-12-10
 
 ### Added
