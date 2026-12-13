@@ -310,12 +310,19 @@ impl App {
                 (format!("{} → {}", e.source_lang.to_uppercase(), e.target_lang.to_uppercase()),
                  format!("{} → {}", e.target_lang.to_uppercase(), e.source_lang.to_uppercase()))
             };
-            let mut d = s.direction.clone();
-            let r = ui.scope(|ui| segmented(ui, p, &mut d, &[("forward", fwd), ("reverse", rev)], Some(&[p.accent, p.reverse])));
-            if r.inner {
-                self.sh.toggle_direction();
+            if s.parallel_reverse {
+                let both = format!("{} ⇄ {}", s.source_lang.to_uppercase(), s.target_lang.to_uppercase());
+                let mut d = "both".to_string();
+                ui.scope(|ui| segmented(ui, p, &mut d, &[("both", both)], Some(&[p.accent])))
+                    .response.on_hover_text(t("aud.parallel"));
+            } else {
+                let mut d = s.direction.clone();
+                let r = ui.scope(|ui| segmented(ui, p, &mut d, &[("forward", fwd), ("reverse", rev)], Some(&[p.accent, p.reverse])));
+                if r.inner {
+                    self.sh.toggle_direction();
+                }
+                r.response.on_hover_text(format!("{} · F8", t("aud.reverse")));
             }
-            r.response.on_hover_text(format!("{} · F8", t("aud.reverse")));
             vsep(ui, p, 28.0);
             if toggle(ui, p, Icon::Pause, t("tog.pause"), paused, "F10").clicked() { self.sh.toggle_pause(); }
             if toggle(ui, p, if s.voice_enabled { Icon::Speaker } else { Icon::Mute }, t("tog.voice"), s.voice_enabled, "F11").clicked() {
@@ -833,6 +840,7 @@ impl App {
         let mut s = self.sh.settings.lock().unwrap().clone();
         let (inputs, outputs) = (self.inputs.clone(), self.outputs.clone());
         let sh = self.sh.clone();
+        let running = sh.is_running();
         let mut refresh = false;
         if section_header(ui, p, "aud-src", t("aud.source"), true) {
             ui.add_space(6.0);
@@ -946,6 +954,8 @@ impl App {
         }
         if section_header(ui, p, "aud-rev", t("aud.reverse"), false) {
             ui.add_space(6.0);
+            row(ui, p, "", |ui| ui.add_enabled(!running, egui::Checkbox::new(&mut s.parallel_reverse, t("aud.parallel"))));
+            if s.parallel_reverse { hint(ui, p, t("aud.parallel_hint")); }
             row(ui, p, t("aud.rev_src"), |ui| Self::device_combo(ui, "rin", &mut s.reverse_input_device, &inputs, &[(DEV_SAME, "aud.same"), (DEV_DEFAULT, "aud.default")]));
             row(ui, p, t("aud.voice"), |ui| {
                 let w = ui.available_width() - 34.0;

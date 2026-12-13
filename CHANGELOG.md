@@ -8,6 +8,11 @@ All notable changes to STRILA are documented here. The format follows
 ## [0.5.0-beta] - 2026-12-13
 
 ### Added
+- Both directions at once: a second, parallel session translates my microphone into the opposite language for the
+  virtual microphone while the first one translates the other side for me; one dialogue, shared pause, voice and
+  volumes. Ducking, original through STRILA and MQTT stay with the forward session.
+- Windows installer (Inno Setup): per-user install without administrator rights, Start menu shortcuts, uninstall
+  entry; offers the VB-Audio Cable page when no virtual microphone is installed.
 - Original through STRILA: the source sound plays on the translation output with the speaker's voice removed by
   DeepFilterNet 3 (built in, about 30 ms delay); background = original minus speech; separate voice and background
   levels. Works with Device, Output (loopback) and File sources; recognition still gets the full original.

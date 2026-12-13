@@ -15,6 +15,7 @@ fn main() -> eframe::Result<()> {
     let shared = ui::state::Shared::new(settings);
     // події контролера -> спільний стан (окремий потік)
     ui::state::spawn_pump(shared.clone(), shared.ctrl.take_rx());
+    ui::state::spawn_pump_rev(shared.clone(), shared.ctrl_rev.take_rx());
     // автозапуск і автозупинка за таймером
     ui::state::spawn_timer(shared.clone());
 

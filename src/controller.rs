@@ -61,6 +61,21 @@ impl Controller {
         self.rx.lock().unwrap().take().expect("receiver already taken")
     }
 
+    /// Другий контролер для паралельної зворотної сесії: власні з'єднання й події,
+    /// але спільні пауза, голос, гучності й вікно.
+    pub fn linked(main: &Controller) -> Self {
+        let (tx, rx) = std::sync::mpsc::channel();
+        Self {
+            rx: Mutex::new(Some(rx)), tx,
+            running: Arc::new(AtomicBool::new(false)),
+            stop: Arc::new(AtomicBool::new(false)),
+            paused: main.paused.clone(),
+            voice: main.voice.clone(),
+            volumes: main.volumes.clone(),
+            repaint: main.repaint.clone(),
+        }
+    }
+
     #[allow(dead_code)]
     pub fn sender(&self) -> Sender<UiEvent> {
         self.tx.clone()
@@ -91,6 +106,21 @@ impl Controller {
         self.paused.store(false, Ordering::Relaxed);
         self.voice.store(s.voice_enabled, Ordering::Relaxed);
         *self.volumes.lock().unwrap() = Volumes::from(&s);
+        self.launch(s, dialogue, secrets, endpoint);
+    }
+
+    /// Запуск паралельної сесії, що ділить паузу, голос і гучності з основною (див. [`Controller::linked`]).
+    pub fn start_linked(&self, s: Settings, dialogue: Arc<Mutex<DialogueStore>>, secrets: Arc<Secrets>,
+                        endpoint: Option<gemini::EndpointFn>) {
+        if self.running.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        self.stop.store(false, Ordering::Relaxed);
+        self.launch(s, dialogue, secrets, endpoint);
+    }
+
+    fn launch(&self, s: Settings, dialogue: Arc<Mutex<DialogueStore>>, secrets: Arc<Secrets>,
+              endpoint: Option<gemini::EndpointFn>) {
         let mqtt = if s.mqtt_enabled {
             match crate::mqtt::Publisher::start(crate::mqtt::MqttCfg::from_settings(&s, secrets.get(crate::mqtt::PASSWORD_SECRET))) {
                 Ok(p) => {
@@ -115,7 +145,8 @@ impl Controller {
         let running = self.running.clone();
         let tx = self.tx.clone();
         let repaint = self.repaint.clone();
-        let _ = std::thread::Builder::new().name("session".into()).spawn(move || {
+        let name = if sess.s.is_reverse() { "session-rev" } else { "session" };
+        let _ = std::thread::Builder::new().name(name.into()).spawn(move || {
             let rt = tokio::runtime::Builder::new_current_thread().enable_all().build();
             match rt {
                 Ok(rt) => {
@@ -266,7 +297,7 @@ impl Session {
                             Err(e) => self.ui(UiEvent::Status(format!("vmic: {e}"), Level::Warn)),
                         }
                     }
-                    if s.vmic_own_voice {
+                    if s.vmic_own_voice && (route || s.is_reverse()) {
                         // мій живий голос: окремий захват мікрофона → той самий кабель (WASAPI змішує потоки)
                         match audio::start_player(&dev, s.vmic_own_volume, 0.3, "vmic_own") {
                             Ok((st, p)) => {
@@ -286,7 +317,9 @@ impl Session {
                             Err(e) => self.ui(UiEvent::Status(format!("vmic: {e}"), Level::Warn)),
                         }
                     }
-                    self.ui(UiEvent::Status(tf("vmic.active", &[&dev.replace("Input", "Output")]), Level::Ok));
+                    if route {
+                        self.ui(UiEvent::Status(tf("vmic.active", &[&dev.replace("Input", "Output")]), Level::Ok));
+                    }
                 }
             }
         }
@@ -374,7 +407,7 @@ impl Session {
             Err(e) => {
                 self.ui(UiEvent::Status(tf("st.start_failed", &[&e]), Level::Error));
                 let mut d = self.dialogue.lock().unwrap();
-                d.session_end(0.0, t0.elapsed().as_secs_f64(), 0);
+                d.session_end(session_no, 0.0, t0.elapsed().as_secs_f64(), 0);
                 return;
             }
         };
@@ -552,7 +585,7 @@ impl Session {
         let dur = t0.elapsed().as_secs_f64();
         {
             let mut d = self.dialogue.lock().unwrap();
-            d.session_end(cost, dur, reconnects);
+            d.session_end(session_no, cost, dur, reconnects);
             d.export_all(&s.export_formats);
         }
         self.ui(UiEvent::Status(tf("st.stopped", &[&format!("{:.1}", dur / 60.0), &reconnects, &format!("{cost:.3}")]), Level::Info));
@@ -630,6 +663,55 @@ mod tests {
         assert_eq!(dirs.len(), 2, "{dirs:?}");
         assert_eq!(d.sessions, 2);
         assert!(d.cost > 0.0);
+        drop(d);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn parallel_sessions_share_dialogue_and_controls() {
+        crate::i18n::set_lang(crate::i18n::Lang::En);
+        let dir = std::env::temp_dir().join(format!("strila_par_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let wav = dir.join("in.wav");
+        write_wav(&wav, 4.0);
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let url = rt.block_on(fake_server(Arc::new(Behaviour::default())));
+        let ep: gemini::EndpointFn = Arc::new(move || Ok(Endpoint { url: url.clone(), model_path: "models/t".into(), headers: vec![], label: "fake".into() }));
+        let mut s = Settings::default();
+        s.input_kind = "file".into();
+        s.input_file = wav.display().to_string();
+        s.reverse_input_device = DEV_SAME.into();
+        s.output_device = DEV_NONE.into();
+        s.monitor_device = DEV_NONE.into();
+        s.output_dir = dir.display().to_string();
+        s.rotate_soft_min = 100.0;
+        s.rotate_hard_min = 100.0;
+        let (f, mut r) = s.parallel_pair();
+        // у тесті немає мікрофона: зворотна сесія теж читає файл
+        r.input_kind = "file".into();
+        r.input_file = wav.display().to_string();
+        let dialogue = Arc::new(Mutex::new(DialogueStore::new(&dir)));
+        let secrets = Arc::new(Secrets::new());
+        let a = Controller::new();
+        let b = Controller::linked(&a);
+        let (ra, rb) = (a.take_rx(), b.take_rx());
+        a.start(f, dialogue.clone(), secrets.clone(), Some(ep.clone()));
+        b.start_linked(r, dialogue.clone(), secrets.clone(), Some(ep.clone()));
+        assert!(a.is_running() && b.is_running());
+        a.set_paused(true);
+        assert!(b.paused.load(Ordering::Relaxed), "pause is shared");
+        a.set_paused(false);
+        let t0 = Instant::now();
+        let (mut da, mut db) = (false, false);
+        while !(da && db) {
+            if let Ok(UiEvent::State { running: false }) = ra.recv_timeout(Duration::from_millis(50)) { da = true; }
+            if let Ok(UiEvent::State { running: false }) = rb.recv_timeout(Duration::from_millis(50)) { db = true; }
+            assert!(t0.elapsed() < Duration::from_secs(40), "timeout");
+        }
+        let d = dialogue.lock().unwrap();
+        let dirs: std::collections::HashSet<_> = d.entries.iter().filter(|e| e.kind != crate::transcript::Kind::Event).map(|e| e.dir.clone()).collect();
+        assert_eq!(dirs.len(), 2, "{dirs:?}");
+        assert_eq!(d.sessions, 2);
         drop(d);
         let _ = std::fs::remove_dir_all(dir);
     }

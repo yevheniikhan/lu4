@@ -247,9 +247,9 @@ impl DialogueStore {
         n
     }
 
-    pub fn session_end(&mut self, cost: f64, duration_s: f64, reconnects: u32) {
+    pub fn session_end(&mut self, n: u32, cost: f64, duration_s: f64, reconnects: u32) {
         self.cost += cost;
-        let (n, total) = (self.sessions, self.cost);
+        let total = self.cost;
         self.event(tf("exp.session_end", &[&n, &format!("{:.1}", duration_s / 60.0), &reconnects,
                                            &format!("{cost:.3}"), &format!("{total:.3}")]), "");
     }
@@ -483,7 +483,8 @@ mod tests {
         assert_eq!(rows.len(), 3);
         assert_eq!(rows[0].tgt, vec!["Доброго ранку, колеги."]);
         assert_eq!(rows[2].dir, "uk>en");
-        d.session_end(0.12, 60.0, 0);
+        let n = d.sessions;
+        d.session_end(n, 0.12, 60.0, 0);
         let files = d.export_all("html,md,srt,csv");
         assert_eq!(files.len(), 5, "{files:?}");
         let html = std::fs::read_to_string(d.folder.as_ref().unwrap().join("dialogue.html")).unwrap();

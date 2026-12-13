@@ -43,9 +43,15 @@ project with billing enabled.
 
 ### Pre-built binary
 
-1. Open [Releases](https://github.com/yevheniikhan/strila/releases) and download `strila-<version>-windows-x64.zip`.
-2. Unzip it anywhere, for example `C:\Programs\STRILA`.
-3. Run `strila.exe`. No installer and no administrator rights are needed.
+[Releases](https://github.com/yevheniikhan/strila/releases) has two downloads.
+
+The **installer** `strila-<version>-windows-x64-setup.exe` installs STRILA for the current user without
+administrator rights, adds Start menu shortcuts and an uninstall entry in Windows Settings. If VB-Audio Cable is not
+installed, its last step offers to open the VB-Audio Cable page. Run a newer installer over the old version to
+update; settings are kept.
+
+The **archive** `strila-<version>-windows-x64.zip` installs nothing: unzip it anywhere, for example
+`C:\Programs\STRILA`, and run `strila.exe`.
 
 On first launch Windows SmartScreen may say "Windows protected your PC", because the file is not code-signed.
 Click **More info** → **Run anyway**.
@@ -285,6 +291,24 @@ Tip: lower the original volume in Zoom, or switch **Voice** off and rely on subt
 Configure the forward direction as in recipe A and the reverse direction as in recipe B (see
 **Reverse translation** below). Switch with **F8** or the floating panel: EN → UK while the other side speaks,
 UK → EN while you speak. Both directions go into the same dialogue.
+
+If switching is inconvenient, turn on **Both directions at once** in the **Reverse translation** section. STRILA
+then runs two sessions in parallel:
+
+- the forward session listens to the source from the Source section (for example "PC sound except STRILA" or the
+  loopback of your headphones) and translates the other side for you;
+- the reverse session listens to your microphone (the reverse "Source (microphone)" device or, when that is "Same as
+  forward", the microphone from the virtual microphone section or the default one) and translates you into the
+  opposite language for the virtual microphone.
+
+With the virtual microphone on and the reverse voice device left at "Same as forward", the translation of your own
+speech does not play in your headphones. In Zoom, Meet or Webex choose **CABLE Output** as the microphone. The reverse
+session writes into the virtual cable while the forward session listens to your main device or to other programs, so
+your translation does not come back into the forward session.
+
+Both sessions write to one dialogue; reverse lines use the reverse colour. Pause, voice and volumes apply to both.
+These are two Gemini connections, so the cost doubles. Wear headphones: through speakers the reverse session would
+hear the other side's translation.
 
 ### Streaming with subtitles (OBS)
 

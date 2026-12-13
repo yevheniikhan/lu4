@@ -34,7 +34,8 @@ Gemini Live Translate; STRILA бере звук, передає його мод�
 
 ## Встановлення
 
-1. Завантажте архів зі сторінки [Releases](../../releases) і розпакуйте його. Встановлювати нічого не треба.
+1. Завантажте зі сторінки [Releases](../../releases) встановлювач `…-setup.exe` (права адміністратора не
+   потрібні) або архів `.zip`, який досить розпакувати.
 2. Отримайте ключ Gemini API на [aistudio.google.com/apikey](https://aistudio.google.com/apikey); для
    Live Translate потрібен увімкнений billing. Замість ключа можна підключити проєкт Google Cloud (Agent
    Platform, колишній Vertex AI) через `gcloud`, JSON сервісного акаунта або express-ключ.
@@ -60,6 +61,11 @@ Gemini Live Translate; STRILA бере звук, передає його мод�
 
 «Вихід (loopback)» записує все, що звучить на вибраному пристрої. Він підходить, коли голос перекладу
 виводиться на інший пристрій.
+
+Щоб розмовляти в обидва боки без перемикання F8, у розділі «Зворотний переклад» є опція «Обидва напрямки
+одночасно». STRILA відкриває другу сесію: пряма перекладає співрозмовника вам, зворотна в той самий час
+перекладає ваш мікрофон протилежною мовою у віртуальний мікрофон VB-Audio Cable. Пряма сесія при цьому слухає
+основний пристрій або звук програм, тож ваш переклад до неї не потрапляє. Вартість подвоюється.
 
 ## Субтитри, панель і діалог
 
@@ -142,7 +148,8 @@ keeps the dialogue.
 
 The sound can come from a microphone, a video call or browser, the whole PC or a file. The translated voice plays in
 your headphones or goes into a virtual microphone so that people in Zoom, Meet or Webex hear it. F8 switches the
-direction, so one program serves both sides of a conversation. A Gemini Live connection lasts about ten minutes, and
+direction, or both directions run at once in two parallel sessions: the other side is translated for you while your
+microphone is translated into the opposite language for the virtual microphone. A Gemini Live connection lasts about ten minutes, and
 STRILA opens the next one in advance, so long meetings run without gaps.
 
 "PC sound except STRILA" records every other program but not the translated voice, ducks them while the translation

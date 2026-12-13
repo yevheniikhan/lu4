@@ -181,6 +181,8 @@ pub struct Settings {
     pub reverse_input_device: String,
     pub reverse_output_device: String,
     pub reverse_monitor_device: String,
+    /// обидва напрямки одночасно: друга, паралельна сесія перекладає моє мовлення протилежною мовою
+    pub parallel_reverse: bool,
     // віртуальний мікрофон: голос перекладу йде у віртуальний кабель, який учасники зустрічі чують як мікрофон
     pub vmic_enabled: bool,
     /// вихід віртуального кабелю (наприклад, «CABLE Input»); порожньо = знайти автоматично
@@ -355,6 +357,7 @@ impl Default for Settings {
             reverse_input_device: DEV_SAME.into(),
             reverse_output_device: DEV_SAME.into(),
             reverse_monitor_device: DEV_SAME.into(),
+            parallel_reverse: false,
             vmic_enabled: false,
             vmic_device: String::new(),
             vmic_route: "reverse".into(),
@@ -618,6 +621,43 @@ impl Settings {
         e
     }
 
+    /// Налаштування двох паралельних сесій: пряма (співрозмовник → я) і зворотна (я → співрозмовник).
+    /// Зворотна слухає мій мікрофон і говорить у віртуальний мікрофон; приглушення інших програм,
+    /// оригінал через STRILA і MQTT лишаються за прямою, мій живий голос у кабелі — за зворотною.
+    pub fn parallel_pair(&self) -> (Settings, Settings) {
+        let mut f = self.clone();
+        f.direction = "forward".into();
+        let mut f = f.effective();
+        f.vmic_own_voice = false;
+        if f.vmic_route != "both" {
+            // переклад співрозмовника не йде у віртуальний мікрофон: його чую лише я
+            f.vmic_route = "reverse".into();
+        }
+
+        let mut r = self.clone();
+        r.direction = "reverse".into();
+        let mut r = r.effective();
+        if self.reverse_input_device == DEV_SAME {
+            r.input_kind = "device".into();
+            r.input_device = if self.vmic_own_device == DEV_SAME || self.vmic_own_device.is_empty() {
+                DEV_DEFAULT.into()
+            } else {
+                self.vmic_own_device.clone()
+            };
+        }
+        r.input_channel = "mix".into();
+        if self.vmic_enabled {
+            // мій переклад звучить у віртуальному мікрофоні, а не в моїх навушниках
+            if self.reverse_output_device == DEV_SAME { r.output_device = DEV_NONE.into(); }
+            if self.reverse_monitor_device == DEV_SAME { r.monitor_device = DEV_NONE.into(); }
+        }
+        r.sys_duck_mode = "off".into();
+        r.pass_enabled = false;
+        r.mqtt_enabled = false;
+        r.file_play_source = false;
+        (f, r)
+    }
+
     #[allow(dead_code)]
     pub fn is_vertex(&self) -> bool {
         self.backend != BACKEND_GEMINI_KEY
@@ -705,6 +745,33 @@ mod tests {
         s.reverse_input_device = "Headset".into();
         assert_eq!(s.effective().input_kind, "device");
     }
+    #[test]
+    fn parallel_pair_splits_roles() {
+        let mut s = Settings::default();
+        s.source_lang = "en".into();
+        s.target_lang = "uk".into();
+        s.input_kind = "system".into();
+        s.output_device = "Headphones".into();
+        s.vmic_enabled = true;
+        s.vmic_own_voice = true;
+        s.sys_duck_mode = "speech".into();
+        s.pass_enabled = true;
+        s.mqtt_enabled = true;
+        s.direction = "reverse".into();
+        let (f, r) = s.parallel_pair();
+        assert_eq!((f.source_lang.as_str(), f.target_lang.as_str()), ("en", "uk"));
+        assert_eq!(f.input_kind, "system");
+        assert!(!f.vmic_own_voice && f.mqtt_enabled && f.pass_enabled);
+        assert_eq!((r.source_lang.as_str(), r.target_lang.as_str()), ("uk", "en"));
+        assert_eq!((r.input_kind.as_str(), r.input_device.as_str()), ("device", DEV_DEFAULT));
+        assert_eq!(r.output_device, DEV_NONE);
+        assert!(r.is_reverse() && r.vmic_own_voice && !r.mqtt_enabled && !r.pass_enabled);
+        assert_eq!(r.sys_duck_mode, "off");
+        // без віртуального мікрофона мій переклад лишається в навушниках
+        s.vmic_enabled = false;
+        assert_eq!(s.parallel_pair().1.output_device, "Headphones");
+    }
+
     #[test]
     fn migration_helpers() {
         assert_eq!(migrate_device("(вимкнено)"), DEV_NONE);

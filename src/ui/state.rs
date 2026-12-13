@@ -37,6 +37,10 @@ pub struct Live {
     pub levels: (f32, f32),
     pub running: bool,
     pub starting: bool,
+    /// паралельна зворотна сесія: її метрики, стан і чиї проміжні рядки зараз показано
+    pub metrics_rev: Option<Metrics>,
+    pub running_rev: bool,
+    pub partial_rev: [bool; 2],
 }
 
 impl Default for Live {
@@ -53,6 +57,9 @@ impl Default for Live {
             levels: (-120.0, -120.0),
             running: false,
             starting: false,
+            metrics_rev: None,
+            running_rev: false,
+            partial_rev: [false, false],
         }
     }
 }
@@ -90,6 +97,8 @@ pub struct Shared {
     pub settings: Mutex<Settings>,
     pub live: Mutex<Live>,
     pub ctrl: Controller,
+    /// паралельна зворотна сесія (обидва напрямки одночасно)
+    pub ctrl_rev: Controller,
     pub dialogue: Arc<Mutex<DialogueStore>>,
     pub secrets: Arc<Secrets>,
     pub restart_pending: AtomicBool,
@@ -109,10 +118,12 @@ pub struct TimerView {
 impl Shared {
     pub fn new(s: Settings) -> Arc<Self> {
         let root = s.output_dir.clone();
+        let ctrl = Controller::new();
+        let ctrl_rev = Controller::linked(&ctrl);
         Arc::new(Self {
             settings: Mutex::new(s),
             live: Mutex::new(Live::default()),
-            ctrl: Controller::new(),
+            ctrl, ctrl_rev,
             dialogue: Arc::new(Mutex::new(DialogueStore::new(root))),
             secrets: Arc::new(Secrets::new()),
             restart_pending: AtomicBool::new(false),
@@ -144,7 +155,7 @@ impl Shared {
     }
 
     pub fn is_running(&self) -> bool {
-        self.ctrl.is_running()
+        self.ctrl.is_running() || self.ctrl_rev.is_running()
     }
 
     /// Перевірка перед стартом. Повертає текст помилки для користувача.
@@ -167,7 +178,11 @@ impl Shared {
             return;
         }
         self.save_settings();
-        let s = self.settings.lock().unwrap().effective();
+        let base = self.settings.lock().unwrap().clone();
+        if base.parallel_reverse {
+            return self.start_parallel(base);
+        }
+        let s = base.effective();
         if let Some(err) = self.precheck(&s) {
             self.status(err, Level::Error);
             return;
@@ -184,9 +199,30 @@ impl Shared {
         self.repaint_all();
     }
 
+    /// Обидва напрямки одночасно: дві незалежні сесії, що пишуть в один діалог.
+    fn start_parallel(&self, base: Settings) {
+        let (f, r) = base.parallel_pair();
+        if let Some(err) = self.precheck(&f) {
+            self.status(err, Level::Error);
+            return;
+        }
+        self.run_origin.lock().unwrap().get_or_insert_with(|| chrono::Local::now().naive_local());
+        {
+            let mut live = self.live.lock().unwrap();
+            live.starting = true;
+            live.add_event_line(format!("{} ⇄ {} · {}", f.source_lang.to_uppercase(), f.target_lang.to_uppercase(),
+                                        chrono::Local::now().format("%H:%M:%S")), false);
+            live.set_status(tf("st.starting_both", &[&f.source_lang.to_uppercase(), &f.target_lang.to_uppercase()]), Level::Info);
+        }
+        self.ctrl.start(f, self.dialogue.clone(), self.secrets.clone(), None);
+        self.ctrl_rev.start_linked(r, self.dialogue.clone(), self.secrets.clone(), None);
+        self.repaint_all();
+    }
+
     pub fn stop(&self) {
         self.restart_pending.store(false, Ordering::Relaxed);
         self.ctrl.stop();
+        self.ctrl_rev.stop();
         self.repaint_all();
     }
 
@@ -195,6 +231,10 @@ impl Shared {
     }
 
     pub fn toggle_direction(&self) {
+        if self.settings.lock().unwrap().parallel_reverse {
+            self.status(t("st.both_active").into(), Level::Info);
+            return;
+        }
         let e = {
             let mut s = self.settings.lock().unwrap();
             s.direction = if s.is_reverse() { "forward".into() } else { "reverse".into() };
@@ -229,6 +269,7 @@ impl Shared {
         let d = self.dialogue.lock().unwrap().cost;
         let live = self.live.lock().unwrap();
         d + if live.running { live.metrics.as_ref().map(|m| m.cost).unwrap_or(0.0) } else { 0.0 }
+          + if live.running_rev { live.metrics_rev.as_ref().map(|m| m.cost).unwrap_or(0.0) } else { 0.0 }
     }
 }
 
@@ -238,7 +279,7 @@ pub fn spawn_pump(shared: Arc<Shared>, rx: std::sync::mpsc::Receiver<UiEvent>) {
         while let Ok(ev) = rx.recv() {
             let mut restart = false;
             // порядок блокувань: settings -> live (ніколи навпаки)
-            let reverse = shared.settings.lock().map(|s| s.is_reverse()).unwrap_or(false);
+            let reverse = shared.settings.lock().map(|s| s.is_reverse() && !s.parallel_reverse).unwrap_or(false);
             {
                 let mut live = shared.live.lock().unwrap();
                 match ev {
@@ -257,6 +298,7 @@ pub fn spawn_pump(shared: Arc<Shared>, rx: std::sync::mpsc::Receiver<UiEvent>) {
                     UiEvent::Partial { ch, text } => {
                         let i = if ch == Ch::Src { 0 } else { 1 };
                         if !text.is_empty() { live.ov_last_update = Instant::now(); }
+                        live.partial_rev[i] = false;
                         live.partial[i] = text.clone();
                         live.ov_partial[i] = text;
                     }
@@ -271,6 +313,8 @@ pub fn spawn_pump(shared: Arc<Shared>, rx: std::sync::mpsc::Receiver<UiEvent>) {
                             restart = shared.restart_pending.swap(false, Ordering::Relaxed);
                             if !restart {
                                 *shared.run_origin.lock().unwrap() = None;
+                                // основна сесія завершилась (кнопка, таймер, помилка): зворотна теж
+                                shared.ctrl_rev.stop();
                             }
                         }
                     }
@@ -279,6 +323,52 @@ pub fn spawn_pump(shared: Arc<Shared>, rx: std::sync::mpsc::Receiver<UiEvent>) {
             if restart {
                 std::thread::sleep(std::time::Duration::from_millis(150));
                 shared.start();
+            }
+            shared.repaint_all();
+        }
+    }).expect("pump thread");
+}
+
+/// Потік подій паралельної зворотної сесії: рядки позначаються як зворотні, рівні й метрики окремо.
+pub fn spawn_pump_rev(shared: Arc<Shared>, rx: std::sync::mpsc::Receiver<UiEvent>) {
+    std::thread::Builder::new().name("ui-pump-rev".into()).spawn(move || {
+        while let Ok(ev) = rx.recv() {
+            {
+                let mut live = shared.live.lock().unwrap();
+                match ev {
+                    UiEvent::Status(s, l) => live.set_status(format!("⇄ {s}"), l),
+                    UiEvent::Log(s) => live.log(format!("⇄ {s}")),
+                    UiEvent::Line { ch, text, wall, lang } => {
+                        let i = if ch == Ch::Src { 0 } else { 1 };
+                        let time = chrono::DateTime::from_timestamp(wall as i64, 0)
+                            .map(|d| d.with_timezone(&chrono::Local).format("%H:%M:%S").to_string()).unwrap_or_default();
+                        live.lines[i].push_back(Line { time, lang, text: text.clone(), reverse: true, event: false });
+                        while live.lines[i].len() > 4000 { live.lines[i].pop_front(); }
+                        live.ov_lines[i].push_back(text);
+                        while live.ov_lines[i].len() > 30 { live.ov_lines[i].pop_front(); }
+                        live.ov_last_update = Instant::now();
+                    }
+                    UiEvent::Partial { ch, text } => {
+                        // один рядок «зараз говорять» на панель: показуємо зворотний, лише поки він не порожній
+                        let i = if ch == Ch::Src { 0 } else { 1 };
+                        if !text.is_empty() {
+                            live.ov_last_update = Instant::now();
+                            live.partial_rev[i] = true;
+                            live.partial[i] = text.clone();
+                            live.ov_partial[i] = text;
+                        } else if live.partial_rev[i] {
+                            live.partial_rev[i] = false;
+                            live.partial[i].clear();
+                            live.ov_partial[i].clear();
+                        }
+                    }
+                    UiEvent::Levels { .. } => {}
+                    UiEvent::Metrics(m) => live.metrics_rev = Some(m),
+                    UiEvent::State { running } => {
+                        live.running_rev = running;
+                        if !running { live.metrics_rev = None; }
+                    }
+                }
             }
             shared.repaint_all();
         }
