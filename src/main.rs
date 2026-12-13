@@ -8,6 +8,8 @@ use std::sync::Arc;
 fn main() -> eframe::Result<()> {
     let settings = config::Settings::load();
     logging::init(settings.verbose_log);
+    // гучності інших програм, якщо попередній запуск завершився під час приглушення
+    strila::winmix::recover();
     i18n::set_lang(i18n::lang_from_code(&settings.ui_lang));
     let (w, h) = (settings.window_w, settings.window_h);
     let shared = ui::state::Shared::new(settings);

@@ -186,6 +186,7 @@ impl Drop for Session {
 enum InputHandle {
     Stream(#[allow(dead_code)] audio::AudioStream),
     File(FileInput),
+    System(#[allow(dead_code)] crate::winmix::SystemCapture),
 }
 
 impl Session {
@@ -311,6 +312,14 @@ impl Session {
             }
             let _ = raw_tx.send(c);
         });
+        // звук ПК, крім STRILA: приглушення інших програм, поки звучить переклад
+        let sys_duck = (s.input_kind == "system" && s.sys_duck_mode != "off").then(crate::winmix::Duck::new);
+        if let Some(d) = &sys_duck {
+            match players.iter().find(|p| p.0.name == "out") {
+                Some(out) => d.follow(out.clone(), &s.sys_duck_mode, s.sys_duck_level, self.paused.clone()),
+                None => d.set_target(crate::winmix::duck_target(&s.sys_duck_mode, s.sys_duck_level, false)),
+            }
+        }
         let input = match s.input_kind.as_str() {
             "file" => {
                 let src_player = if s.file_play_source {
@@ -325,6 +334,8 @@ impl Session {
             }
             "loopback" => audio::start_input(&s.loopback_device, true, &s.input_channel, s.input_gain_db, sink)
                 .map(|(st, n)| (InputHandle::Stream(st), n)),
+            "system" => crate::winmix::start(&s.input_channel, s.input_gain_db, sink, sys_duck.clone())
+                .map(|(c, n)| (InputHandle::System(c), n)),
             _ => audio::start_input(&s.input_device, false, &s.input_channel, s.input_gain_db, sink)
                 .map(|(st, n)| (InputHandle::Stream(st), n)),
         };

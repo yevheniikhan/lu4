@@ -55,6 +55,9 @@ rumqttc = { version = "0.25", default-features = false, features = ["use-native-
 
 [target.'cfg(windows)'.dependencies]
 keyring = { version = "=3.6.2", features = ["windows-native"] }
+# запис звуку ПК без власного процесу (process loopback) і гучність сесій інших програм
+wasapi = "0.28"
+windows = { version = "0.62", features = ["Win32_Media_Audio", "Win32_System_Com", "Win32_Foundation"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 keyring = { version = "=3.6.2", features = ["linux-native"] }

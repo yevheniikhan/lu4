@@ -822,9 +822,26 @@ impl App {
         let mut refresh = false;
         if section_header(ui, p, "aud-src", t("aud.source"), true) {
             ui.add_space(6.0);
-            let kinds = [("device", t("aud.k_device").to_string()), ("loopback", t("aud.k_loopback").to_string()), ("file", t("aud.k_file").to_string())];
+            let kinds = [("device", t("aud.k_device").to_string()), ("system", t("aud.k_system").to_string()),
+                         ("loopback", t("aud.k_loopback").to_string()), ("file", t("aud.k_file").to_string())];
             row(ui, p, t("aud.kind"), |ui| segmented(ui, p, &mut s.input_kind, &kinds, None));
             match s.input_kind.as_str() {
+                "system" => {
+                    hint(ui, p, t("sys.hint"));
+                    row(ui, p, t("sys.duck"), |ui| {
+                        let o = [("off", t("sys.duck_off").to_string()), ("speech", t("sys.duck_speech").to_string()),
+                                 ("always", t("sys.duck_always").to_string())];
+                        segmented(ui, p, &mut s.sys_duck_mode, &o, None)
+                    });
+                    if s.sys_duck_mode != "off" {
+                        row(ui, p, t("sys.level"), |ui| {
+                            ui.add(egui::Slider::new(&mut s.sys_duck_level, crate::winmix::MIN_DUCK..=1.0).show_value(false));
+                            let db = 20.0 * s.sys_duck_level.max(1e-3).log10();
+                            ui.label(RichText::new(format!("{:.0}% · {db:.0} dB", s.sys_duck_level * 100.0)).font(mono(11.5)).color(p.text3));
+                        });
+                    }
+                    hint(ui, p, t("sys.duck_hint"));
+                }
                 "loopback" => {
                     row(ui, p, t("aud.output_dev"), |ui| Self::device_combo(ui, "loop", &mut s.loopback_device, &outputs, &[(DEV_DEFAULT, "aud.default")]));
                     hint(ui, p, t("aud.loopback"));

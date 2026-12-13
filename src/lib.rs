@@ -17,5 +17,6 @@ pub mod secrets;
 pub mod tools;
 pub mod transcribe;
 pub mod transcript;
+pub mod winmix;
 #[cfg(feature = "gui")]
 pub mod ui;
