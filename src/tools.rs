@@ -68,10 +68,9 @@ const FFMPEG_BASE: &str = "https://github.com/BtbN/FFmpeg-Builds/releases/downlo
 const FFMPEG_WIN_ZIP: &str = "ffmpeg-master-latest-win64-gpl.zip";
 
 fn agent() -> ureq::Agent {
-    ureq::AgentBuilder::new()
+    crate::net::agent_builder()
         .timeout_connect(std::time::Duration::from_secs(20))
         .timeout_read(std::time::Duration::from_secs(120))
-        .user_agent(&format!("STRILA/{}", env!("CARGO_PKG_VERSION")))
         .build()
 }
 

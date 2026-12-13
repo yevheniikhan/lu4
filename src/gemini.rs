@@ -109,7 +109,7 @@ fn token_from_service_account(v: &Value) -> Result<(String, u64), String> {
     let signer = SigningKey::<sha2::Sha256>::new(key);
     let sig = signer.sign(unsigned.as_bytes()).to_vec();
     let jwt = format!("{unsigned}.{}", b64url(&sig));
-    let resp: Value = ureq::post(token_uri)
+    let resp: Value = crate::net::agent().post(token_uri)
         .send_form(&[("grant_type", "urn:ietf:params:oauth:grant-type:jwt-bearer"), ("assertion", &jwt)])
         .map_err(http_err)?
         .into_json().map_err(|e| e.to_string())?;
@@ -118,7 +118,7 @@ fn token_from_service_account(v: &Value) -> Result<(String, u64), String> {
 }
 
 fn token_from_authorized_user(v: &Value) -> Result<(String, u64), String> {
-    let resp: Value = ureq::post("https://oauth2.googleapis.com/token")
+    let resp: Value = crate::net::agent().post("https://oauth2.googleapis.com/token")
         .send_form(&[
             ("grant_type", "refresh_token"),
             ("client_id", v["client_id"].as_str().unwrap_or("")),

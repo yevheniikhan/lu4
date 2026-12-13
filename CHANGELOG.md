@@ -5,6 +5,17 @@ All notable changes to STRILA are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.2-beta] - 2026-12-13
+
+### Fixed
+- HTTPS requests outside live translation failed with "Unknown Scheme: cannot make HTTPS request because no TLS
+  backend is configured": downloading ffmpeg and yt-dlp, transcription, proofreading, summaries, translation and
+  dubbing, glossary building, and Vertex AI tokens for service-account and ADC sign-in. All HTTP requests now go
+  through one client with the Windows TLS stack attached (src/net.rs), with a regression test.
+
+### Changed
+- HTTP requests honour HTTPS_PROXY / ALL_PROXY when set.
+
 ## [0.3.1-beta] - 2026-12-12
 
 ### Added

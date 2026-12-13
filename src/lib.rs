@@ -9,6 +9,7 @@ pub mod i18n;
 pub mod logging;
 pub mod media;
 pub mod mqtt;
+pub mod net;
 pub mod refine;
 pub mod report;
 pub mod schedule;

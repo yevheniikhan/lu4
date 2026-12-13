@@ -176,11 +176,10 @@ pub fn parse_generation(v: &Value) -> GenOut {
 
 impl Client {
     pub fn new(key: &str) -> Self {
-        let agent = ureq::AgentBuilder::new()
+        let agent = crate::net::agent_builder()
             .timeout_connect(Duration::from_secs(30))
             .timeout_read(Duration::from_secs(60 * 30))
             .timeout_write(Duration::from_secs(60 * 10))
-            .user_agent(&format!("STRILA/{}", env!("CARGO_PKG_VERSION")))
             .build();
         Self { key: key.trim().to_string(), agent }
     }
