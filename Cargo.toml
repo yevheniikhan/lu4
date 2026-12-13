@@ -22,13 +22,17 @@ name = "strila-node"
 path = "src/bin/strila-node.rs"
 
 [features]
-default = ["gui"]
+default = ["gui", "voice-removal"]
+# прибирання голосу оригіналу наживо (DeepFilterNet 3, модель вбудована в exe)
+voice-removal = ["dep:deep_filter", "dep:ndarray"]
 # вікна (egui/eframe) і системні діалоги; strila-node збирається без них: --no-default-features
 gui = ["dep:eframe", "dep:rfd"]
 
 [dependencies]
 eframe = { version = "=0.31.1", optional = true, default-features = false, features = ["glow", "default_fonts", "x11", "wayland"] }
 egui = "=0.31.1"
+deep_filter = { git = "https://github.com/Rikorose/DeepFilterNet", tag = "v0.5.6", default-features = false, features = ["tract", "default-model"], optional = true }
+ndarray = { version = "0.15", optional = true }
 cpal = "=0.15.3"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "net"] }
 tokio-tungstenite = { version = "=0.24.0", features = ["native-tls"] }
@@ -57,7 +61,7 @@ rumqttc = { version = "0.25", default-features = false, features = ["use-native-
 keyring = { version = "=3.6.2", features = ["windows-native"] }
 # запис звуку ПК без власного процесу (process loopback) і гучність сесій інших програм
 wasapi = "0.28"
-windows = { version = "0.62", features = ["Win32_Media_Audio", "Win32_System_Com", "Win32_Foundation"] }
+windows = { version = "0.62", features = ["Win32_Media_Audio", "Win32_System_Com", "Win32_Foundation", "Win32_System_Threading"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 keyring = { version = "=3.6.2", features = ["linux-native"] }

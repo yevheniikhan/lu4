@@ -139,6 +139,10 @@ pub struct Settings {
     // звук ПК, крім STRILA: приглушення інших програм ("off", "speech" — поки звучить переклад, "always")
     pub sys_duck_mode: String,
     pub sys_duck_level: f32,
+    // оригінал через STRILA: DeepFilterNet прибирає голос, фон грає на вихід перекладу
+    pub pass_enabled: bool,
+    pub pass_voice: f32,
+    pub pass_bg: f32,
     // таймер: автозупинка ("after" через N хв або "at" о годині) і автозапуск ("once", "daily", "weekdays")
     pub timer_stop_enabled: bool,
     pub timer_stop_mode: String,
@@ -312,7 +316,10 @@ impl Default for Settings {
             overlap_drain_s: 3.0,
             silence_db: -45.0,
             sys_duck_mode: "speech".into(),
-            sys_duck_level: 0.3,
+            sys_duck_level: 0.2,
+            pass_enabled: false,
+            pass_voice: 0.0,
+            pass_bg: 1.0,
             timer_stop_enabled: false,
             timer_stop_mode: "after".into(),
             timer_stop_after_min: 60,
@@ -481,6 +488,8 @@ impl Settings {
         self.rotate_soft_min = self.rotate_soft_min.clamp(0.5, self.rotate_hard_min);
         self.timer_stop_after_min = self.timer_stop_after_min.clamp(1, 24 * 60);
         self.sys_duck_level = self.sys_duck_level.clamp(crate::winmix::MIN_DUCK, 1.0);
+        self.pass_voice = self.pass_voice.clamp(0.0, 1.0);
+        self.pass_bg = self.pass_bg.clamp(0.0, 1.5);
         if !["off", "speech", "always"].contains(&self.sys_duck_mode.as_str()) {
             self.sys_duck_mode = "speech".into();
         }

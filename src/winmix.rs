@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 
 /// Найменша гучність оригіналу під час приглушення: нуль не можна компенсувати при записі.
-pub const MIN_DUCK: f32 = 0.1;
+pub const MIN_DUCK: f32 = 0.05;
 /// Крок плавної зміни гучності за один такт (40 мс): повне приглушення до 0,3 триває ~0,25 с.
 const STEP: f32 = 0.12;
 
@@ -25,12 +25,14 @@ pub struct Duck {
     target: AtomicU32,
     applied: AtomicU32,
     auto: std::sync::Mutex<Option<Auto>>,
+    /// програми, гучністю яких зараз керує STRILA (для мікшера й журналу)
+    pub programs: std::sync::Mutex<Vec<String>>,
 }
 
 /// Автоматична ціль: стежимо за рівнем голосу перекладу.
 #[cfg_attr(not(windows), allow(dead_code))]
 struct Auto {
-    out: Player,
+    outs: Vec<Player>,
     mode: String,
     level: f32,
     paused: Arc<AtomicBool>,
@@ -40,14 +42,16 @@ struct Auto {
 /// Поріг, вище якого голос перекладу вважається таким, що звучить, і утримання після нього.
 #[cfg_attr(not(windows), allow(dead_code))]
 const VOICE_DB: f32 = -45.0;
-const HOLD: std::time::Duration = std::time::Duration::from_millis(600);
+const HOLD: std::time::Duration = std::time::Duration::from_millis(1200);
 
 impl Duck {
     pub fn new() -> Arc<Self> {
         let d = Self::default();
         d.target.store(1.0f32.to_bits(), Ordering::Relaxed);
         d.applied.store(1.0f32.to_bits(), Ordering::Relaxed);
-        Arc::new(d)
+        let d = Arc::new(d);
+        *CURRENT.lock().unwrap() = Arc::downgrade(&d);
+        d
     }
     pub fn set_target(&self, v: f32) {
         self.target.store(v.clamp(MIN_DUCK, 1.0).to_bits(), Ordering::Relaxed);
@@ -63,15 +67,23 @@ impl Duck {
         self.applied.store(v.to_bits(), Ordering::Relaxed);
     }
     /// Ціль за режимом і рівнем голосу перекладу (`out`), перевіряється в потоці приглушення кожні 40 мс.
-    pub fn follow(&self, out: Player, mode: &str, level: f32, paused: Arc<AtomicBool>) {
+    /// `outs`: виходи, де звучить переклад (навушники, віртуальний мікрофон, контроль).
+    pub fn follow(&self, outs: Vec<Player>, mode: &str, level: f32, paused: Arc<AtomicBool>) {
         let last_voice = std::time::Instant::now() - HOLD * 2;
-        *self.auto.lock().unwrap() = Some(Auto { out, mode: mode.to_string(), level, paused, last_voice });
+        *self.auto.lock().unwrap() = Some(Auto { outs, mode: mode.to_string(), level, paused, last_voice });
+    }
+    #[cfg_attr(not(windows), allow(dead_code))]
+    /// Нова гучність інших програм під час перекладу (з мікшера, без перезапуску).
+    pub fn set_level(&self, level: f32) {
+        if let Some(a) = self.auto.lock().unwrap().as_mut() {
+            a.level = level.clamp(MIN_DUCK, 1.0);
+        }
     }
     #[cfg_attr(not(windows), allow(dead_code))]
     fn update_target(&self) {
         let mut g = self.auto.lock().unwrap();
         if let Some(a) = g.as_mut() {
-            if a.out.level_db() > VOICE_DB {
+            if a.outs.iter().any(|o| o.level_db() > VOICE_DB) {
                 a.last_voice = std::time::Instant::now();
             }
             let sounding = a.last_voice.elapsed() < HOLD && !a.paused.load(Ordering::Relaxed);
@@ -84,6 +96,13 @@ impl Duck {
     pub fn compensation(&self) -> f32 {
         1.0 / self.applied().max(MIN_DUCK)
     }
+}
+
+static CURRENT: std::sync::Mutex<std::sync::Weak<Duck>> = std::sync::Mutex::new(std::sync::Weak::new());
+
+/// Приглушення поточної сесії (для мікшера): програми й поточна гучність.
+pub fn current() -> Option<(Vec<String>, f32)> {
+    CURRENT.lock().unwrap().upgrade().map(|d| (d.programs.lock().unwrap().clone(), d.applied()))
 }
 
 /// Один крок плавної зміни до цілі.
@@ -156,6 +175,11 @@ pub fn start(channel_mode: &str, gain_db: f32, sink: ChunkSink, duck: Option<Arc
     imp::start(channel_mode, gain_db, sink, duck)
 }
 
+/// Перевірка без перекладу: на `secs` секунд приглушує всі інші програми до `level` і повертає їхні назви.
+pub fn test_duck(level: f32, secs: f32) -> Result<Vec<String>, String> {
+    imp::test_duck(level, secs)
+}
+
 /// Повернення гучностей після аварійного завершення попереднього запуску (виклик під час старту програми).
 pub fn recover() {
     let j = load_journal();
@@ -176,6 +200,9 @@ mod imp {
     pub fn restore(_: &[Entry]) -> usize {
         0
     }
+    pub fn test_duck(_: f32, _: f32) -> Result<Vec<String>, String> {
+        Err(crate::i18n::t("sys.windows_only").into())
+    }
 }
 
 #[cfg(windows)]
@@ -190,6 +217,54 @@ mod imp {
         ISimpleAudioVolume, MMDeviceEnumerator, DEVICE_STATE_ACTIVE,
     };
     use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_ALL, COINIT_MULTITHREADED};
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION};
+
+    /// Назва програми за pid (chrome.exe, Zoom.exe); для системних звуків і недоступних процесів — pid.
+    fn proc_name(pid: u32) -> String {
+        if pid == 0 {
+            return "system sounds".into();
+        }
+        unsafe {
+            let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return format!("pid {pid}") };
+            let mut buf = [0u16; 512];
+            let mut len = buf.len() as u32;
+            let r = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, windows::core::PWSTR(buf.as_mut_ptr()), &mut len);
+            let _ = CloseHandle(h);
+            if r.is_err() {
+                return format!("pid {pid}");
+            }
+            let full = String::from_utf16_lossy(&buf[..len as usize]);
+            full.rsplit(['\\', '/']).next().unwrap_or(&full).to_string()
+        }
+    }
+
+    fn names(pids: impl Iterator<Item = u32>) -> Vec<String> {
+        let mut v: Vec<String> = pids.map(proc_name).collect();
+        v.sort();
+        v.dedup();
+        v
+    }
+
+    pub fn test_duck(level: f32, secs: f32) -> Result<Vec<String>, String> {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        }
+        let list = sessions().map_err(|e| e.to_string())?;
+        let mut done = Vec::new();
+        for (_, pid, vol) in &list {
+            if let Some(cur) = get(vol) {
+                set(vol, cur * level.clamp(MIN_DUCK, 1.0));
+                done.push((vol.clone(), cur, *pid));
+            }
+        }
+        log::info!("Перевірка приглушення: {} сесій, рівень {:.0}%", done.len(), level * 100.0);
+        std::thread::sleep(Duration::from_secs_f32(secs.clamp(0.5, 10.0)));
+        for (vol, orig, _) in &done {
+            set(vol, *orig);
+        }
+        Ok(names(done.iter().map(|d| d.2)))
+    }
 
     const RATE: usize = 48_000;
     const CH: usize = 2;
@@ -362,6 +437,9 @@ mod imp {
                     }
                 }
                 if changed {
+                    let n = names(tracked.values().map(|t| t.pid));
+                    log::info!("Приглушення: {} сесій ({})", tracked.len(), n.join(", "));
+                    *duck.programs.lock().unwrap() = n;
                     save_journal(&tracked.iter().map(|(id, t)| Entry { id: id.clone(), pid: t.pid, orig: t.orig }).collect::<Vec<_>>());
                 }
             }
@@ -369,6 +447,9 @@ mod imp {
                 for t in tracked.values_mut() {
                     t.last_set = t.orig * applied;
                     set(&t.vol, t.last_set);
+                }
+                if (applied - 1.0).abs() < 1e-3 || (applied - duck.target()).abs() < 1e-3 {
+                    log::debug!("Інші програми: {:.0}% ({} сесій)", applied * 100.0, tracked.len());
                 }
                 written = applied;
             }
@@ -434,7 +515,7 @@ mod tests {
         d.set_target(0.0);
         assert_eq!(d.target(), MIN_DUCK);
         d.set_applied(0.0);
-        assert!((d.compensation() - 10.0).abs() < 1e-6);
+        assert!((d.compensation() - 20.0).abs() < 1e-6);
     }
 
     #[test]

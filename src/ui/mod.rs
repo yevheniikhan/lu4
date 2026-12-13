@@ -57,6 +57,8 @@ pub struct App {
     gloss_from_text: bool,
     mqtt_password: String,
     gloss_result: Arc<std::sync::Mutex<Option<String>>>,
+    /// результат кнопки «Перевірити приглушення»
+    duck_test: Arc<std::sync::Mutex<Option<String>>>,
 }
 
 /// Піктограма вікна й панелі задач: білий квадрат із чорним знаком «еквалайзер» і тонкою сірою рамкою,
@@ -105,7 +107,7 @@ impl App {
             sh, fonts, insp: if need_setup { Some(Page::Connection) } else { None },
             gemini_key, vertex_key, show_key: false, inputs: vec![], outputs: vec![], applied_theme: None, instr_cache: None, instr_preview: false, instr_preview_rev: false,
             trn_job: Default::default(), tool_msg: Default::default(), tool_busy: Default::default(), tool_versions: None,
-            gloss_from_text: false, gloss_result: Default::default(),
+            gloss_from_text: false, gloss_result: Default::default(), duck_test: Default::default(),
             mqtt_password,
         };
         app.refresh_devices();
@@ -326,6 +328,17 @@ impl App {
                 let mut g = self.sh.settings.lock().unwrap();
                 g.floating_enabled = !g.floating_enabled;
             }
+            // мікшер: усі гучності в одному місці, діють одразу
+            let mix_id = ui.make_persistent_id("mixer");
+            let open = ui.memory(|m| m.is_popup_open(mix_id));
+            let r = toggle(ui, p, Icon::Tone, t("tog.mixer"), open, t("mix.tip"));
+            if r.clicked() {
+                ui.memory_mut(|m| m.toggle_popup(mix_id));
+            }
+            egui::popup_below_widget(ui, mix_id, &r, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
+                ui.set_min_width(380.0);
+                self.mixer(ui, p);
+            });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 10.0;
                 let cost = self.sh.dialogue_cost();
@@ -834,11 +847,29 @@ impl App {
                         segmented(ui, p, &mut s.sys_duck_mode, &o, None)
                     });
                     if s.sys_duck_mode != "off" {
-                        row(ui, p, t("sys.level"), |ui| {
-                            ui.add(egui::Slider::new(&mut s.sys_duck_level, crate::winmix::MIN_DUCK..=1.0).show_value(false));
-                            let db = 20.0 * s.sys_duck_level.max(1e-3).log10();
-                            ui.label(RichText::new(format!("{:.0}% · {db:.0} dB", s.sys_duck_level * 100.0)).font(mono(11.5)).color(p.text3));
-                        });
+                        row(ui, p, t("sys.level"), |ui| pct_slider(ui, p, &mut s.sys_duck_level, crate::winmix::MIN_DUCK, 1.0));
+                    }
+                    row(ui, p, "", |ui| {
+                        let busy = self.duck_test.lock().unwrap().as_deref() == Some("…");
+                        if ui.add_enabled(!busy, egui::Button::new(t("sys.test"))).clicked() {
+                            *self.duck_test.lock().unwrap() = Some("…".into());
+                            let (out, level, ctx) = (self.duck_test.clone(), s.sys_duck_level, ui.ctx().clone());
+                            std::thread::spawn(move || {
+                                let r = match crate::winmix::test_duck(level, 3.0) {
+                                    Ok(v) if v.is_empty() => t("sys.test_none").to_string(),
+                                    Ok(v) => tf("sys.test_ok", &[&v.join(", ")]),
+                                    Err(e) => e,
+                                };
+                                *out.lock().unwrap() = Some(r);
+                                ctx.request_repaint();
+                            });
+                        }
+                    });
+                    if let Some(r) = self.duck_test.lock().unwrap().clone() {
+                        hint(ui, p, if r == "…" { t("sys.testing") } else { &r });
+                    }
+                    if let Some((progs, applied)) = crate::winmix::current() {
+                        hint(ui, p, &tf("sys.now", &[&format!("{:.0}", applied * 100.0), &if progs.is_empty() { "—".to_string() } else { progs.join(", ") }]));
                     }
                     hint(ui, p, t("sys.duck_hint"));
                 }
@@ -880,6 +911,19 @@ impl App {
                 if button(ui, p, Some(Icon::External), "VB-Audio Cable", 0, 0.0, 26.0).clicked() { let _ = open::that("https://vb-audio.com/Cable/"); }
             });
             hint(ui, p, t("aud.vbcable_hint"));
+            ui.add_space(8.0);
+        }
+        if s.input_kind != "system" && section_header(ui, p, "aud-pass", t("pass.title"), s.pass_enabled) {
+            ui.add_space(6.0);
+            row(ui, p, "", |ui| ui.checkbox(&mut s.pass_enabled, t("pass.enable")));
+            if s.pass_enabled {
+                row(ui, p, t("pass.voice"), |ui| pct_slider(ui, p, &mut s.pass_voice, 0.0, 1.0));
+                row(ui, p, t("pass.bg"), |ui| pct_slider(ui, p, &mut s.pass_bg, 0.0, 1.5));
+            }
+            if !crate::voicefx::AVAILABLE {
+                hint(ui, p, t("pass.no_model"));
+            }
+            hint(ui, p, t("pass.hint"));
             ui.add_space(8.0);
         }
         if section_header(ui, p, "aud-out", t("aud.voice"), true) {
@@ -1460,4 +1504,74 @@ impl eframe::App for App {
         self.save();
         log::info!("Вихід");
     }
+}
+
+impl App {
+    /// Вміст спливного мікшера на панелі вгорі.
+    fn mixer(&mut self, ui: &mut egui::Ui, p: &Pal) {
+        let mut s = self.sh.settings.lock().unwrap().clone();
+        let before = (s.output_volume, s.sys_duck_level, s.pass_voice, s.pass_bg, s.sys_duck_mode.clone());
+        ui.label(RichText::new(t("mix.title")).font(semibold(14.0)).color(p.text));
+        ui.add_space(4.0);
+        egui::Grid::new("mixer-grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+            ui.label(t("mix.translation"));
+            ui.horizontal(|ui| pct_slider(ui, p, &mut s.output_volume, 0.0, 1.5));
+            ui.end_row();
+            match s.input_kind.as_str() {
+                "system" => {
+                    ui.label(t("mix.others"));
+                    ui.horizontal(|ui| {
+                        let o = [("off", t("sys.duck_off").to_string()), ("speech", t("sys.duck_speech").to_string()),
+                                 ("always", t("sys.duck_always").to_string())];
+                        segmented(ui, p, &mut s.sys_duck_mode, &o, None)
+                    });
+                    ui.end_row();
+                    if s.sys_duck_mode != "off" {
+                        ui.label(t("sys.level"));
+                        ui.horizontal(|ui| pct_slider(ui, p, &mut s.sys_duck_level, crate::winmix::MIN_DUCK, 1.0));
+                        ui.end_row();
+                    }
+                }
+                _ if s.pass_enabled => {
+                    ui.label(t("pass.voice"));
+                    ui.horizontal(|ui| pct_slider(ui, p, &mut s.pass_voice, 0.0, 1.0));
+                    ui.end_row();
+                    ui.label(t("pass.bg"));
+                    ui.horizontal(|ui| pct_slider(ui, p, &mut s.pass_bg, 0.0, 1.5));
+                    ui.end_row();
+                }
+                _ => {}
+            }
+        });
+        match s.input_kind.as_str() {
+            "system" => {
+                if let Some((progs, applied)) = crate::winmix::current() {
+                    hint(ui, p, &tf("sys.now", &[&format!("{:.0}", applied * 100.0), &if progs.is_empty() { "—".to_string() } else { progs.join(", ") }]));
+                }
+                if s.sys_duck_mode != before.4 && self.sh.is_running() {
+                    hint(ui, p, t("mix.restart"));
+                }
+            }
+            _ if s.pass_enabled => {}
+            _ => hint(ui, p, t("mix.no_original")),
+        }
+        if (s.output_volume, s.sys_duck_level, s.pass_voice, s.pass_bg, s.sys_duck_mode.clone()) != before {
+            *self.sh.ctrl.volumes.lock().unwrap() = crate::controller::Volumes::from(&s);
+            let mut g = self.sh.settings.lock().unwrap();
+            g.output_volume = s.output_volume;
+            g.sys_duck_level = s.sys_duck_level;
+            g.sys_duck_mode = s.sys_duck_mode.clone();
+            g.pass_voice = s.pass_voice;
+            g.pass_bg = s.pass_bg;
+        }
+    }
+}
+
+/// Повзунок у відсотках із децибелами поруч.
+fn pct_slider(ui: &mut egui::Ui, p: &Pal, v: &mut f32, min: f32, max: f32) -> egui::Response {
+    let r = ui.add(egui::Slider::new(v, min..=max).show_value(false));
+    let db = 20.0 * v.max(1e-3).log10();
+    let txt = if *v <= 1e-3 { "0%".to_string() } else { format!("{:.0}% · {db:+.0} dB", *v * 100.0) };
+    ui.label(RichText::new(txt).font(mono(11.5)).color(p.text3));
+    r
 }

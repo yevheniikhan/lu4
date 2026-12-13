@@ -146,18 +146,24 @@ pub struct Volumes {
     pub own: f32,
     pub own_reverse: f32,
     pub duck: bool,
+    /// оригінал через STRILA: голос і фон
+    pub pass_voice: f32,
+    pub pass_bg: f32,
+    /// звук ПК, крім STRILA: гучність інших програм, поки звучить переклад
+    pub sys_duck: f32,
 }
 
 impl Default for Volumes {
     fn default() -> Self {
-        Volumes { out: 1.0, monitor: 0.7, vmic: 1.0, own: 1.0, own_reverse: 0.0, duck: true }
+        Volumes { out: 1.0, monitor: 0.7, vmic: 1.0, own: 1.0, own_reverse: 0.0, duck: true, pass_voice: 0.0, pass_bg: 1.0, sys_duck: 0.2 }
     }
 }
 
 impl From<&Settings> for Volumes {
     fn from(s: &Settings) -> Self {
         Volumes { out: s.output_volume, monitor: s.monitor_volume, vmic: s.vmic_volume, own: s.vmic_own_volume,
-                  own_reverse: s.vmic_own_reverse, duck: s.vmic_duck }
+                  own_reverse: s.vmic_own_reverse, duck: s.vmic_duck, pass_voice: s.pass_voice, pass_bg: s.pass_bg,
+                  sys_duck: s.sys_duck_level }
     }
 }
 
@@ -267,7 +273,7 @@ impl Session {
                                 let feed = p.clone();
                                 let sink: audio::ChunkSink = Arc::new(move |c| { feed.feed_pcm16(&c.pcm, 16000); });
                                 let mic = if s.vmic_own_device == DEV_SAME { DEV_DEFAULT.to_string() } else { s.vmic_own_device.clone() };
-                                match audio::start_input(&mic, false, "mix", 0.0, sink) {
+                                match audio::start_input(&mic, false, "mix", 0.0, sink, None) {
                                     Ok((ist, name)) => {
                                         self.ui(UiEvent::Log(format!("vmic_own: {name} → {}", p.0.device_name)));
                                         streams.push(st);
@@ -315,28 +321,52 @@ impl Session {
         // звук ПК, крім STRILA: приглушення інших програм, поки звучить переклад
         let sys_duck = (s.input_kind == "system" && s.sys_duck_mode != "off").then(crate::winmix::Duck::new);
         if let Some(d) = &sys_duck {
-            match players.iter().find(|p| p.0.name == "out") {
-                Some(out) => d.follow(out.clone(), &s.sys_duck_mode, s.sys_duck_level, self.paused.clone()),
-                None => d.set_target(crate::winmix::duck_target(&s.sys_duck_mode, s.sys_duck_level, false)),
+            // переклад може звучати в навушниках, у віртуальному мікрофоні або на виході контролю
+            let outs: Vec<Player> = players.iter().filter(|p| matches!(p.0.name.as_str(), "out" | "vmic" | "monitor")).cloned().collect();
+            if outs.is_empty() {
+                log::warn!("Приглушення: немає виходу з голосом перекладу, режим «поки звучить переклад» не спрацює");
+                d.set_target(crate::winmix::duck_target(&s.sys_duck_mode, s.sys_duck_level, false));
+            } else {
+                d.follow(outs, &s.sys_duck_mode, s.sys_duck_level, self.paused.clone());
             }
         }
+        // ---------- оригінал через STRILA: голос прибирає DeepFilterNet, фон грає на вихід перекладу
+        let pass_gains = crate::voicefx::Gains::new(s.pass_voice, s.pass_bg);
+        let mut passthrough: Option<crate::voicefx::Passthrough> = None;
+        if s.pass_enabled && s.input_kind != "system" {
+            let dev = if s.output_device == DEV_NONE || s.output_device == DEV_SAME { DEV_DEFAULT.to_string() } else { s.output_device.clone() };
+            match audio::start_player(&dev, 1.0, 0.5, "original") {
+                Ok((st, p)) => match crate::voicefx::Passthrough::start(p.clone(), pass_gains.clone()) {
+                    Ok(pt) => {
+                        let what = if pt.model.is_empty() { t("pass.no_model").to_string() } else { pt.model.to_string() };
+                        self.ui(UiEvent::Log(format!("original → {} ({what})", p.0.device_name)));
+                        if pt.model.is_empty() { self.ui(UiEvent::Status(t("pass.no_model").into(), Level::Warn)); }
+                        streams.push(st);
+                        passthrough = Some(pt);
+                    }
+                    Err(e) => self.ui(UiEvent::Status(format!("original: {e}"), Level::Warn)),
+                },
+                Err(e) => self.ui(UiEvent::Status(format!("original: {e}"), Level::Warn)),
+            }
+        }
+        let tap = passthrough.as_ref().map(|p| p.tap());
         let input = match s.input_kind.as_str() {
             "file" => {
-                let src_player = if s.file_play_source {
+                let src_player = if s.file_play_source && tap.is_none() {
                     let dev = if s.monitor_device != DEV_NONE && s.monitor_device != DEV_SAME { s.monitor_device.clone() } else { DEV_DEFAULT.to_string() };
                     match audio::start_player(&dev, s.file_source_volume, 0.0, "source") {
                         Ok((st, p)) => { streams.push(st); Some(p) }
                         Err(e) => { log::warn!("source player: {e}"); None }
                     }
                 } else { None };
-                FileInput::start(s.input_file.clone(), s.file_loop, s.input_channel.clone(), s.input_gain_db, sink, src_player)
+                FileInput::start(s.input_file.clone(), s.file_loop, s.input_channel.clone(), s.input_gain_db, sink, src_player, tap.clone())
                     .map(|f| (InputHandle::File(f), s.input_file.clone()))
             }
-            "loopback" => audio::start_input(&s.loopback_device, true, &s.input_channel, s.input_gain_db, sink)
+            "loopback" => audio::start_input(&s.loopback_device, true, &s.input_channel, s.input_gain_db, sink, tap.clone())
                 .map(|(st, n)| (InputHandle::Stream(st), n)),
             "system" => crate::winmix::start(&s.input_channel, s.input_gain_db, sink, sys_duck.clone())
                 .map(|(c, n)| (InputHandle::System(c), n)),
-            _ => audio::start_input(&s.input_device, false, &s.input_channel, s.input_gain_db, sink)
+            _ => audio::start_input(&s.input_device, false, &s.input_channel, s.input_gain_db, sink, tap.clone())
                 .map(|(st, n)| (InputHandle::Stream(st), n)),
         };
         let (input, input_name) = match input {
@@ -440,6 +470,8 @@ impl Session {
                         if p != last_preview[i] { last_preview[i] = p.clone(); self.ui(UiEvent::Partial { ch, text: p }); }
                     }
                     let v = *self.volumes.lock().unwrap();
+                    pass_gains.set(v.pass_voice, v.pass_bg);
+                    if let Some(d) = &sys_duck { d.set_level(v.sys_duck); }
                     for p in &players {
                         p.set_volume(match p.0.name.as_str() { "out" => v.out, "vmic" => v.vmic, _ => v.monitor });
                     }

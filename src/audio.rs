@@ -209,6 +209,8 @@ pub struct InputProcessor {
     resampler: Resampler,
     pending: Vec<f32>,
     sink: ChunkSink,
+    /// відгалуження сирого звуку (моно, частота пристрою) для пропускання оригіналу через STRILA
+    tap: Option<crate::voicefx::Tap>,
 }
 
 impl InputProcessor {
@@ -220,11 +222,21 @@ impl InputProcessor {
             resampler: Resampler::new(rate, ENGINE_RATE),
             pending: Vec::with_capacity(CHUNK_SAMPLES * 2),
             sink,
+            tap: None,
         }
+    }
+
+    pub fn with_tap(mut self, tap: Option<crate::voicefx::Tap>) -> Self {
+        self.tap = tap;
+        self
     }
 
     pub fn push_interleaved(&mut self, data: &[f32]) {
         let ch = self.channels;
+        if let Some(tap) = &self.tap {
+            let raw: Vec<f32> = if ch == 1 { data.to_vec() } else { data.chunks(ch).map(|f| f.iter().sum::<f32>() / f.len() as f32).collect() };
+            tap(&raw, self.resampler.in_rate);
+        }
         let mono: Vec<f32> = if ch == 1 {
             data.iter().map(|v| v * self.gain).collect()
         } else {
@@ -311,16 +323,16 @@ where
 }
 
 /// Захоплення з пристрою запису. loopback=true: запис того, що грає на пристрої виводу (WASAPI loopback).
-pub fn start_input(name: &str, loopback: bool, channel_mode: &str, gain_db: f32, sink: ChunkSink)
-    -> Result<(AudioStream, String), String> {
+pub fn start_input(name: &str, loopback: bool, channel_mode: &str, gain_db: f32, sink: ChunkSink,
+                   tap: Option<crate::voicefx::Tap>) -> Result<(AudioStream, String), String> {
     if let Some(src) = pulse_name(name) {
-        return start_pulse_input(src, channel_mode, gain_db, sink);
+        return start_pulse_input(src, channel_mode, gain_db, sink, tap);
     }
     let dev = find_device(name, loopback)?;
     let dname = dev.name().unwrap_or_default();
     let sc = if loopback { dev.default_output_config() } else { dev.default_input_config() }.map_err(|e| e.to_string())?;
     let cfg: cpal::StreamConfig = sc.config();
-    let proc_ = InputProcessor::new(cfg.sample_rate.0, cfg.channels as usize, channel_mode, gain_db, sink);
+    let proc_ = InputProcessor::new(cfg.sample_rate.0, cfg.channels as usize, channel_mode, gain_db, sink).with_tap(tap);
     let stream = match sc.sample_format() {
         cpal::SampleFormat::F32 => build_input::<f32>(&dev, &cfg, proc_),
         cpal::SampleFormat::I16 => build_input::<i16>(&dev, &cfg, proc_),
@@ -366,7 +378,7 @@ pub fn pulse_name(name: &str) -> Option<&str> {
 
 const PULSE_RATE: u32 = 48_000;
 
-fn start_pulse_input(source: &str, channel_mode: &str, gain_db: f32, sink: ChunkSink) -> Result<(AudioStream, String), String> {
+fn start_pulse_input(source: &str, channel_mode: &str, gain_db: f32, sink: ChunkSink, tap: Option<crate::voicefx::Tap>) -> Result<(AudioStream, String), String> {
     use std::io::Read;
     let mut child = std::process::Command::new("parec")
         .args([&format!("--device={source}"), "--format=float32le", &format!("--rate={PULSE_RATE}"), "--channels=1",
@@ -378,7 +390,7 @@ fn start_pulse_input(source: &str, channel_mode: &str, gain_db: f32, sink: Chunk
     let mut out = child.stdout.take().ok_or("parec: no stdout")?;
     let stop = Arc::new(AtomicBool::new(false));
     let stop2 = stop.clone();
-    let mut proc_ = InputProcessor::new(PULSE_RATE, 1, channel_mode, gain_db, sink);
+    let mut proc_ = InputProcessor::new(PULSE_RATE, 1, channel_mode, gain_db, sink).with_tap(tap);
     std::thread::Builder::new().name("pulse-input".into()).spawn(move || {
         let mut buf = vec![0u8; 4 * 960];
         let mut carry: Vec<u8> = Vec::new();
@@ -601,7 +613,7 @@ pub struct FileInput {
 
 impl FileInput {
     pub fn start(path: String, looped: bool, channel_mode: String, gain_db: f32, sink: ChunkSink,
-                 source_player: Option<Player>) -> Result<Self, String> {
+                 source_player: Option<Player>, tap: Option<crate::voicefx::Tap>) -> Result<Self, String> {
         if !std::path::Path::new(&path).exists() {
             return Err(crate::i18n::t("err.no_file").into());
         }
@@ -613,7 +625,7 @@ impl FileInput {
             let mut proc_opt: Option<InputProcessor> = None;
             let res = decode_loop(&path, looped, &s2, &mut |data: &[f32], rate: u32, ch: usize| {
                 if proc_opt.as_ref().map(|p| p.channels != ch || p.resampler.in_rate != rate).unwrap_or(true) {
-                    proc_opt = Some(InputProcessor::new(rate, ch, &channel_mode, gain_db, sink.clone()));
+                    proc_opt = Some(InputProcessor::new(rate, ch, &channel_mode, gain_db, sink.clone()).with_tap(tap.clone()));
                 }
                 proc_opt.as_mut().unwrap().push_interleaved(data);
                 if let Some(p) = &source_player {
@@ -752,7 +764,7 @@ mod tests {
         let got = Arc::new(Mutex::new(Vec::<f32>::new()));
         let g2 = got.clone();
         let sink: ChunkSink = Arc::new(move |c: AudioChunk| { g2.lock().unwrap().push(c.level_db); });
-        let (_in, name) = start_input("pulse:strila_test.monitor", false, "mix", 0.0, sink).unwrap();
+        let (_in, name) = start_input("pulse:strila_test.monitor", false, "mix", 0.0, sink, None).unwrap();
         assert_eq!(name, "pulse:strila_test.monitor");
         let (_out, p) = start_player("pulse:strila_test", 1.0, 5.0, "t").unwrap();
         let tone: Vec<f32> = (0..48000).map(|i| 0.5 * (i as f32 * 0.05).sin()).collect();
