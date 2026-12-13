@@ -181,11 +181,34 @@ Open **Audio** on the rail.
 | Source type | When to use it |
 |---|---|
 | **Device** | a microphone or a virtual cable (e.g. `CABLE Output`). |
-| **System sound** | everything playing on a chosen Windows output (WASAPI loopback): the easiest way to translate Zoom, YouTube or a webinar without virtual cables. |
+| **PC sound except STRILA** | everything other programs play, without the translated voice. The original and the translation share one pair of headphones or speakers, and the translation never loops back into recognition. Windows 11 or Windows 10 2004+. See below. |
+| **Output (loopback)** | everything playing on a chosen Windows output (WASAPI loopback), including the translated voice if it plays there too. Send the translation to another device in that case. |
 | **File** | WAV, MP3, FLAC, OGG, M4A, AAC: for tests and recordings. You can loop it and listen to the original at the same time. |
 
 Also: **Channel** (L+R, left only, right only) and **Gain** for quiet sources. **Refresh devices** rereads the list
 after you plug in headphones or install a cable.
+
+#### PC sound except STRILA: original and translation on one output
+
+This mode records every program's sound through Windows process loopback with STRILA's own process excluded.
+The translated voice never reaches the recording, so the model does not translate its own output, and no virtual
+cables are needed.
+
+**Duck other programs**:
+
+- **While the translation plays** (default): other programs fade down when the translation starts and come back
+  about 0.6 s after it ends.
+- **Always**: the original stays quieter the whole time.
+- **No**: volumes are left alone.
+
+**Original volume** (30 % by default, i.e. −10 dB; 10 % at least) sets how much quieter the original gets. The
+volume is changed per program in the Windows mixer. Windows records a program's sound after its volume, so STRILA
+boosts the recording by exactly as much as it ducked: recognition always hears the original at full level. STRILA
+restores the volumes when it stops; after a crash they are restored on the next start unless you changed them
+yourself.
+
+Limits: Windows may withhold DRM-protected audio from capture, and the new Microsoft Teams app has been reported
+not to be captured by process loopback in some cases. Use **Device** with a virtual cable then.
 
 **Automatic level** (on by default since 0.2.3) helps when you speak quietly or unevenly: it brings quiet speech up
 to about −18 dBFS, tames loud speech without clipping and never boosts pauses or background noise. The boost rises

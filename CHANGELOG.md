@@ -5,6 +5,19 @@ All notable changes to STRILA are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.1-beta] - 2026-12-13
+
+### Added
+- Source "PC sound except STRILA": Windows process loopback that excludes STRILA's own process, so the original
+  and the translation can play on one output without the translation looping back into recognition (Windows 11
+  or Windows 10 2004+).
+- Ducking of other programs in the Windows mixer while the translation plays, or always, down to 10 %; the
+  recording is boosted by the inverse gain so recognition keeps the original at full level; volumes are restored
+  after a stop and, after a crash, on the next start.
+
+### Changed
+- "System sound" is now "Output (loopback)", with a note that it also records the translated voice.
+
 ## [0.4.0-beta] - 2026-12-13
 
 ### Changed
