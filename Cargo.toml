@@ -1,6 +1,6 @@
 [package]
 name = "strila"
-version = "0.4.1-beta"
+version = "0.5.0-beta"
 edition = "2021"
 description = "STRILA (Smart Translation): live EN<->UK speech translation with Gemini Live Translate"
 repository = "https://github.com/yevheniikhan/strila"

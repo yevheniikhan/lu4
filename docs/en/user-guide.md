@@ -1,6 +1,6 @@
 # STRILA: user guide
 
-Version 0.4.1 beta · [Українська версія](../uk/user-guide.md)
+Version 0.5.0 beta · [Українська версія](../uk/user-guide.md)
 
 ## Contents
 
@@ -197,18 +197,41 @@ cables are needed.
 **Duck other programs**:
 
 - **While the translation plays** (default): other programs fade down when the translation starts and come back
-  about 0.6 s after it ends.
+  about 1.2 s after it ends.
 - **Always**: the original stays quieter the whole time.
 - **No**: volumes are left alone.
 
-**Original volume** (30 % by default, i.e. −10 dB; 10 % at least) sets how much quieter the original gets. The
+**Original volume** (20 % by default, i.e. −14 dB; 5 % at least) sets how much quieter the original gets. The
 volume is changed per program in the Windows mixer. Windows records a program's sound after its volume, so STRILA
 boosts the recording by exactly as much as it ducked: recognition always hears the original at full level. STRILA
 restores the volumes when it stops; after a crash they are restored on the next start unless you changed them
 yourself.
 
+The slider applies at once, even during translation, and the same slider is in the toolbar Mixer. **Test ducking
+(3 s)** turns all other programs down for three seconds and lists them, so you can see straight away whether Windows
+lets STRILA control their volume. While translating, the programs being ducked and the current level are shown under
+the slider. Ducking follows the translated voice in the headphones, the virtual microphone and the monitor output; with
+the voice off the original is not ducked.
+
 Limits: Windows may withhold DRM-protected audio from capture, and the new Microsoft Teams app has been reported
 not to be captured by process loopback in some cases. Use **Device** with a virtual cable then.
+
+#### Original through STRILA: remove the speaker's voice, keep the background
+
+This works with the Device, Output (loopback) and File sources. STRILA takes the source sound, removes the speaker's
+voice and plays the rest (music, applause, room sound) on the same output as the translation. The built-in
+DeepFilterNet 3 model separates the voice with about 30 ms of delay, and the background is the original minus that
+voice. Recognition still hears the full original.
+
+To avoid hearing the original twice, the source program must play into a virtual cable rather than your headphones:
+
+1. Install [VB-Audio Cable](https://vb-audio.com/Cable/).
+2. In Zoom, the browser or a player choose the **CABLE Input** output.
+3. In STRILA, on the Audio page, choose **Device** → **CABLE Output** as the source.
+4. Turn on **Original through STRILA: remove the voice** and set **Original voice** (0 % by default) and **Background**.
+
+A video file needs no cable. Both levels, and the translated voice, can be changed during a session in the toolbar
+Mixer. The model is built for speech: singing and voices over loud music may not be removed completely.
 
 **Automatic level** (on by default since 0.2.3) helps when you speak quietly or unevenly: it brings quiet speech up
 to about −18 dBFS, tames loud speech without clipping and never boosts pauses or background noise. The boost rises

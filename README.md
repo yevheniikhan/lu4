@@ -5,67 +5,88 @@
 
 # STRILA
 
-*Smart Translation (STRILA, від «Smart TRanslation In Live Audio»; і так, «стріла»).*
+STRILA (Smart Translation) – програма для Windows, яка перекладає мовлення з англійської українською і назад
+під час живої розмови. Назва – акронім від Smart TRanslation In Live Audio. Переклад робить модель Google
+Gemini Live Translate; STRILA бере звук, передає його моделі, показує оригінал і переклад, озвучує переклад
+і зберігає діалог.
 
-**Синхронний переклад мовлення англійська ⇄ українська для Windows** на базі Gemini Live Translate.
-Програма слухає мовця (мікрофон, звук Zoom / Meet / Webex або аудіофайл), показує оригінал і переклад
-у реальному часі, озвучує переклад, виводить субтитри поверх усіх вікон і зберігає весь діалог.
+*Live English ⇄ Ukrainian speech translation for Windows. [English below](#english).*
 
-*Live English ⇄ Ukrainian speech translation for Windows, powered by Gemini Live Translate.
-[English below](#english).*
+[![Анімація: як STRILA бере звук, перекладає його і показує субтитри](docs/media/strila-overview.gif)](docs/media/strila-overview.mp4)
 
-### Огляд за хвилину
+Анімація вище коротко показує роботу програми; є також [версія MP4](docs/media/strila-overview.mp4) у кращій якості.
 
-[![Анімаційний огляд STRILA: як працює переклад, один вихід для оригіналу й перекладу, субтитри, таймер, транскрибування, вузли для команди](docs/media/strila-overview.gif)](docs/media/strila-overview.mp4)
+Поточна версія 0.5.0 beta. Програма в тестуванні, тож інтерфейс і формат налаштувань ще змінюються.
 
-*Відео у високій якості: [strila-overview.mp4](docs/media/strila-overview.mp4) (52 с, без звуку).*
+## Як це працює
+
+Ви вибираєте, звідки STRILA бере звук: мікрофон, звук відеодзвінка чи браузера, звук усього комп'ютера або
+файл. Програма вирівнює гучність і надсилає звук у Gemini Live Translate. Модель повертає текст оригіналу,
+текст перекладу й голос перекладу. Голос звучить у навушниках або йде у віртуальний мікрофон, щоб його чули
+учасники Zoom, Meet чи Webex. Текст видно в головному вікні двома колонками, а за бажанням і субтитрами поверх
+усіх вікон.
+
+Напрямок перекладу перемикається клавішею F8, тож одна програма обслуговує обидві сторони розмови. Одне
+з'єднання з Gemini Live працює близько десяти хвилин, тому STRILA заздалегідь відкриває наступне й
+перемикається без паузи. Довгі зустрічі можна вести без перерв.
 
 ![Головне вікно STRILA](docs/images/main-dark-uk.png)
 
-> Версія **0.4.1 beta**. Програма в активному тестуванні: інтерфейс і формат налаштувань ще можуть змінюватися.
+## Встановлення
 
----
+1. Завантажте архів зі сторінки [Releases](../../releases) і розпакуйте його. Встановлювати нічого не треба.
+2. Отримайте ключ Gemini API на [aistudio.google.com/apikey](https://aistudio.google.com/apikey); для
+   Live Translate потрібен увімкнений billing. Замість ключа можна підключити проєкт Google Cloud (Agent
+   Platform, колишній Vertex AI) через `gcloud`, JSON сервісного акаунта або express-ключ.
+3. Запустіть `strila.exe`. На панелі «Підключення» вставте ключ і натисніть «Перевірити з'єднання».
+4. На панелі «Аудіо» виберіть джерело звуку і пристрій для голосу перекладу.
+5. Натисніть «Старт» або F9.
 
-## Можливості
+Докладно про кожен крок розповідає [посібник користувача](docs/uk/user-guide.md).
 
-- **Переклад наживо** EN → UK та UK → EN (і будь-яка інша пара з ~28 мов, які підтримує модель) з голосом перекладу.
-- **Миттєве перемикання напрямку**: кнопка в тулбарі, на плаваючій панелі або **F8**.
-- **Довгі сесії без пауз**: з'єднання Gemini Live живе близько 10 хвилин, тому STRILA заздалегідь відкриває нове
-  і перемикається на нього (стратегія *Overlap*) або відновлює сесію через handle (*Resume*).
-- **Субтитри поверх усіх вікон**: 7 готових стилів (кіно, проєктор, хромакей для OBS…), шрифт, розмір,
-  обведення, тінь, тло, оригінал над або під перекладом; вікно можна перетягнути й змінити колесом миші.
-- **Плаваюча панель** завжди поверх вікон: напрямок, старт / стоп, пауза, голос, час до ротації, витрати API.
-- **Віртуальний мікрофон**: голос перекладу (і за бажанням ваш живий голос) іде в мікрофон для Zoom / Meet / Webex
-  через віртуальний кабель, тож співрозмовники чують переклад.
-- **Збереження діалогу**: живий запис TXT і JSONL, а наприкінці HTML-таблиця, Markdown, SRT і CSV; за бажанням WAV.
-- **Чотири способи підключення**: ключ Gemini API (AI Studio) або Google Cloud Agent Platform (колишній Vertex AI)
-  через `gcloud`, JSON сервісного акаунта чи express-ключ, тобто можна працювати в межах кредитів Google Cloud.
-- **Оцінка вартості** сесії й діалогу в USD за налаштовуваними тарифами.
-- **Журнал і «Звіт для Claude»**: одна кнопка збирає діагностику з маскованими ключами.
-- **Інтерфейс українською та англійською**, темна й світла теми.
+## Джерела звуку і що чути
 
-## Швидкий старт
+Найпростіше джерело – мікрофон. Щоб перекладати співрозмовника у відеодзвінку, є три способи.
 
-1. Завантажте `strila.exe` зі сторінки [Releases](../../releases) (або з артефактів останньої збірки в
-   [Actions](../../actions)). Встановлення не потрібне.
-2. Отримайте ключ на [aistudio.google.com/apikey](https://aistudio.google.com/apikey) (потрібен увімкнений billing).
-3. Запустіть `strila.exe`, праворуч відкриється панель **Підключення**: вставте ключ і натисніть **Перевірити з'єднання**.
-4. На панелі **Аудіо** виберіть джерело звуку і вихід для голосу перекладу.
-5. Натисніть **Старт** або **F9**.
+«Звук ПК, крім STRILA» записує все, що грають інші програми, але не власний голос перекладу. Оригінал і
+переклад можуть звучати в тих самих навушниках, а переклад не потрапляє назад у розпізнавання. Поки звучить
+переклад, STRILA стишує інші програми в мікшері Windows і підсилює запис рівно настільки ж, тож модель чує
+оригінал на повному рівні. Потрібні Windows 11 або Windows 10 версії 2004 і новіші.
 
-Детальна інструкція: [docs/uk/user-guide.md](docs/uk/user-guide.md).
+«Оригінал через STRILA» працює з віртуальним кабелем: програма-джерело грає в кабель, STRILA бере звук
+звідти й відтворює його у ваші навушники без голосу мовця. Голос прибирає вбудована модель DeepFilterNet із
+затримкою близько 30 мс; музика, оплески й звуки залу лишаються. Гучність голосу оригіналу, фону й перекладу
+регулюється в «Мікшері» на панелі вгорі прямо під час розмови.
 
-## Документація
+«Вихід (loopback)» записує все, що звучить на вибраному пристрої. Він підходить, коли голос перекладу
+виводиться на інший пристрій.
 
-| Документ | Для кого |
-|---|---|
-| [Посібник користувача (UA)](docs/uk/user-guide.md) | встановлення, підключення, аудіо для Zoom / Meet / Webex, субтитри, діалоги, усунення проблем |
-| [User guide (EN)](docs/en/user-guide.md) | the same in English |
-| [Architecture (EN)](docs/architecture.md) | протокол Gemini Live, ротація сесій, потоки, формати даних |
-| [Building from source (EN)](docs/building.md) | збирання з вихідного коду, CI, випуски |
-| [Транскрипція, підсумки, озвучка (UA)](docs/uk/transcription.md) | файли й посилання, Gemini Transcribe 1, вичитка, підсумки в PDF, переклад і озвучка відео, глосарії, MQTT |
-| [STRILA як сервіс (UA)](docs/uk/remote-service.md) | перекладачі-вузли в Zoom (Docker), панель керування з телефона на Cloudflare |
-| [CHANGELOG](CHANGELOG.md) | історія версій |
+## Субтитри, панель і діалог
+
+Субтитри показуються поверх усіх вікон. Є сім готових стилів, зокрема для проєктора й хромакею в OBS; шрифт,
+розмір, обведення, тінь і тло налаштовуються. Окрема плаваюча панель тримає під рукою старт і стоп, напрямок,
+паузу, голос, час до наступного з'єднання і витрати API. Субтитри можна також транслювати через MQTT.
+
+Діалог записується під час розмови у TXT і JSONL, а після завершення експортується в HTML, Markdown, SRT і CSV;
+за бажанням зберігається і звук у WAV. Таймер запускає переклад у заданий час (одноразово, щодня або в робочі
+дні) і зупиняє його через певний час чи о певній годині. Вартість сесії рахується в USD за тарифами, які
+можна змінити.
+
+## Записи: транскрипція, підсумки, озвучка
+
+Окрема сторінка працює з готовими аудіо й відео, з файлу або за посиланням (YouTube та інші сайти через yt-dlp).
+Gemini Transcribe 1 розшифровує запис із мітками часу й мовцями, Gemini 4 вичитує текст з урахуванням контексту
+і за потреби перевіряє імена через Google Search, а потім складає короткий або докладний підсумок у TXT і PDF.
+Запис можна перекласти й озвучити: нова доріжка накладається на відео, а під нею лишається фон без голосу
+оригіналу, який відокремлює модель HT-Demucs. Глосарій термінів можна задати самому або зібрати пошуком Google.
+
+Допоміжні компоненти (ffmpeg, yt-dlp, модель HT-Demucs) STRILA завантажує сама з офіційних джерел із перевіркою
+SHA-256 і оновлює кнопкою «Оновити все» на сторінці транскрипції.
+
+## Перекладачі для команди
+
+STRILA може працювати як сервіс: вузли в Docker заходять у Zoom і перекладають у мовні канали, а керують ними
+з телефона через панель на Cloudflare. Опис і налаштування: [STRILA як сервіс](docs/uk/remote-service.md).
 
 ## Гарячі клавіші
 
@@ -78,6 +99,21 @@
 | Ctrl+L | показати / сховати субтитри |
 | Ctrl+S | зберегти налаштування |
 
+## Приватність
+
+Звук іде лише в Google: у Gemini API або у ваш проєкт Google Cloud. Ключі зберігаються в Диспетчері облікових
+даних Windows і маскуються в журналах. Записи діалогів лишаються на вашому комп'ютері. Записуйте учасників
+лише з їхньої згоди.
+
+## Документація
+
+- [Посібник користувача](docs/uk/user-guide.md) і [User guide](docs/en/user-guide.md): підключення, аудіо для
+  Zoom, Meet і Webex, субтитри, діалоги, усунення проблем.
+- [Транскрипція, підсумки, озвучка](docs/uk/transcription.md).
+- [STRILA як сервіс](docs/uk/remote-service.md).
+- [Architecture](docs/architecture.md) і [Building from source](docs/building.md).
+- [CHANGELOG](CHANGELOG.md): історія версій.
+
 ## Збирання з коду
 
 ```bat
@@ -86,14 +122,9 @@ cd strila
 build.bat
 ```
 
-`build.bat` за потреби сам встановить Rust (GNU-збірка, Visual Studio не потрібна). Кожен push у репозиторій
-автоматично збирає й тестує Windows-версію в GitHub Actions; тег `v*` створює реліз. Подробиці: [docs/building.md](docs/building.md).
-
-## Приватність
-
-Звук передається лише в Google (Gemini API або ваш проєкт Google Cloud). Ключі зберігаються в Диспетчері облікових
-даних Windows, у журналах вони маскуються. Записи діалогу лишаються на вашому комп'ютері. Записуйте учасників
-лише з їхньої згоди.
+`build.bat` за потреби встановить Rust (GNU-інструментарій, Visual Studio не потрібна). Така збірка не містить
+розділення на голос і фон для озвучки: ONNX Runtime, на якому воно працює, має готові бінарники лише для MSVC.
+Офіційні збірки в GitHub Actions мають усе; тег `v*` створює реліз. Подробиці: [docs/building.md](docs/building.md).
 
 ## Ліцензія
 
@@ -104,29 +135,28 @@ build.bat
 <a id="english"></a>
 ## English
 
-**STRILA** (Smart Translation: Smart TRanslation In Live Audio) listens to a speaker (microphone, Zoom / Meet / Webex audio or an audio file), shows the original and the
-translation side by side in real time, voices the translation, draws subtitles on top of every window and keeps
-the whole dialogue.
+STRILA (Smart Translation) is a Windows program that translates speech between English and Ukrainian during a live
+conversation. The name stands for Smart TRanslation In Live Audio. Google Gemini Live Translate does the translation;
+STRILA takes the sound, sends it to the model, shows the original next to the translation, voices the translation and
+keeps the dialogue.
 
-**One-minute overview** (captions in Ukrainian with English subtitles): [animated GIF](docs/media/strila-overview.gif) ·
-[MP4](docs/media/strila-overview.mp4).
+The sound can come from a microphone, a video call or browser, the whole PC or a file. The translated voice plays in
+your headphones or goes into a virtual microphone so that people in Zoom, Meet or Webex hear it. F8 switches the
+direction, so one program serves both sides of a conversation. A Gemini Live connection lasts about ten minutes, and
+STRILA opens the next one in advance, so long meetings run without gaps.
+
+"PC sound except STRILA" records every other program but not the translated voice, ducks them while the translation
+plays and boosts the recording by the same amount, so the model still hears the full original (Windows 11 or
+Windows 10 2004+). "Original through STRILA" plays the source through STRILA with the speaker's voice removed by the
+built-in DeepFilterNet model (about 30 ms delay), keeping music and room sound. The toolbar mixer sets the levels of
+the original voice, the background and the translation during a session.
+
+Subtitles stay on top of every window and can also go out over MQTT. A timer starts and stops translation on a
+schedule. A separate page transcribes, proofreads and summarises recordings, and can translate and dub a video over
+its background with the original voice removed by HT-Demucs.
 
 ![STRILA subtitles settings, light theme](docs/images/subtitles-light-en.png)
 
-**Highlights**
-
-- Live EN → UK and UK → EN (or any pair the model supports) with a translated voice; switch direction with **F8**.
-- Gap-free long sessions: Gemini Live connections last about ten minutes, so STRILA opens the next one in advance
-  (*Overlap*) or resumes with a session handle (*Resume*).
-- Always-on-top subtitles with seven presets and full styling; a floating control panel with rotation timer and API cost.
-- Virtual microphone: the translated voice (and optionally your live voice) goes into a microphone for Zoom / Meet /
-  Webex through a virtual cable, so participants hear the translation.
-- Dialogue saved live (TXT, JSONL) and exported to HTML, Markdown, SRT and CSV; optional WAV recordings.
-- Gemini API key, or Google Cloud Agent Platform (formerly Vertex AI) via `gcloud`, a service account or an express key.
-- Cost estimate in USD, a log with masked secrets and a one-click diagnostic report.
-- Ukrainian and English interface, dark and light themes.
-
-**Quick start**: download `strila.exe` from [Releases](../../releases), paste a key from
-[aistudio.google.com/apikey](https://aistudio.google.com/apikey) into **Connection**, pick devices in **Audio**, press **F9**.
-
-Full guide: [docs/en/user-guide.md](docs/en/user-guide.md). Licence: [MIT](LICENSE).
+To start, download the archive from [Releases](../../releases), paste a key from
+[aistudio.google.com/apikey](https://aistudio.google.com/apikey) into Connection, pick devices in Audio and press F9.
+The full guide is in [docs/en/user-guide.md](docs/en/user-guide.md). Licence: [MIT](LICENSE).

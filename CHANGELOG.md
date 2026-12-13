@@ -5,8 +5,24 @@ All notable changes to STRILA are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.5.0-beta] - 2026-12-13
+
 ### Added
-- One-minute animated overview in the README (docs/media/strila-overview.gif, .mp4).
+- Original through STRILA: the source sound plays on the translation output with the speaker's voice removed by
+  DeepFilterNet 3 (built in, about 30 ms delay); background = original minus speech; separate voice and background
+  levels. Works with Device, Output (loopback) and File sources; recognition still gets the full original.
+- Mixer in the toolbar: translated voice, original voice, background and ducking of other programs, applied live.
+- Background-only dubbing for recordings: HT-Demucs (stem-splitter-core, ONNX Runtime) removes the original voice
+  from the track under the dub; long media is processed in 10-minute pieces. In official (MSVC) builds.
+- Components on the transcription page: ffmpeg, yt-dlp and the HT-Demucs model with download, update and delete,
+  DeepFilterNet status, "Update all".
+- Test ducking (3 s) button and a list of programs being ducked; ducking logged.
+- Animated overview in the README (docs/media/strila-overview.gif, .mp4).
+
+### Changed
+- Ducking of other programs follows the translated voice on every output (headphones, virtual microphone, monitor),
+  the level applies live, goes down to 5 % (default 20 %) and holds for 1.2 s after each phrase.
+- README rewritten as a sequential description.
 
 ## [0.4.1-beta] - 2026-12-13
 
