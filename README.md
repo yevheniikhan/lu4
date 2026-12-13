@@ -14,6 +14,12 @@
 *Live English ⇄ Ukrainian speech translation for Windows, powered by Gemini Live Translate.
 [English below](#english).*
 
+### Огляд за хвилину
+
+[![Анімаційний огляд STRILA: як працює переклад, один вихід для оригіналу й перекладу, субтитри, таймер, транскрибування, вузли для команди](docs/media/strila-overview.gif)](docs/media/strila-overview.mp4)
+
+*Відео у високій якості: [strila-overview.mp4](docs/media/strila-overview.mp4) (52 с, без звуку).*
+
 ![Головне вікно STRILA](docs/images/main-dark-uk.png)
 
 > Версія **0.1.4 beta**. Програма в активному тестуванні: інтерфейс і формат налаштувань ще можуть змінюватися.
@@ -101,6 +107,9 @@ build.bat
 **STRILA** (Smart Translation: Smart TRanslation In Live Audio) listens to a speaker (microphone, Zoom / Meet / Webex audio or an audio file), shows the original and the
 translation side by side in real time, voices the translation, draws subtitles on top of every window and keeps
 the whole dialogue.
+
+**One-minute overview** (captions in Ukrainian with English subtitles): [animated GIF](docs/media/strila-overview.gif) ·
+[MP4](docs/media/strila-overview.mp4).
 
 ![STRILA subtitles settings, light theme](docs/images/subtitles-light-en.png)
 

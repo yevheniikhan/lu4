@@ -5,6 +5,9 @@ All notable changes to STRILA are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- One-minute animated overview in the README (docs/media/strila-overview.gif, .mp4).
+
 ## [0.4.1-beta] - 2026-12-13
 
 ### Added
