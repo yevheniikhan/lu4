@@ -215,6 +215,8 @@ pub struct JobSpec {
     pub dub_opts: crate::dub::DubOpts,
     pub bg_volume: f32,
     pub keep_original_track: bool,
+    /// під озвучку класти фон без голосу (HT-Demucs) замість приглушеного оригіналу
+    pub bg_separate: bool,
     pub profile: ProfileRef,
 }
 
@@ -505,12 +507,23 @@ fn run(spec: &JobSpec, key: &str, ctx: &Ctx) -> Result<(), String> {
                     crate::dub::synthesize(&client, &spec.dub_opts, &translated, &wav, &tmp.join("tts"),
                         &|i, _| ctx.stage(tf("trn.st_tts_n", &[&i, &n]), 0.9 + 0.07 * i as f32 / n.max(1) as f32), ctx.cancel)?;
                     ctx.check()?;
-                    ctx.stage(t("trn.st_mux").into(), 0.97);
+                    let background = if spec.bg_separate {
+                        ctx.stage(t("trn.st_stems").into(), 0.97);
+                        match crate::stems::background(orig, &tmp, &|p| ctx.stage(tf("trn.st_stems_p", &[&format!("{:.0}", p * 100.0)]), 0.97), ctx.cancel) {
+                            Ok(b) => Some(b),
+                            Err(e) => {
+                                ctx.check()?;
+                                ctx.note(tf("trn.stems_failed", &[&e]));
+                                None
+                            }
+                        }
+                    } else { None };
+                    ctx.stage(t("trn.st_mux").into(), 0.98);
                     let video = crate::dub::has_video(orig);
                     let srt = folder.join(format!("transcript_{tgt}.srt"));
                     let base = folder.join(format!("{}_{tgt}", slug(&text_for_summary.title)));
                     let out = crate::dub::mux(orig, &wav, srt.is_file().then_some(srt.as_path()), &base, spec.bg_volume,
-                                              spec.keep_original_track, video, &src, &tgt)?;
+                                              spec.keep_original_track, video, &src, &tgt, background.as_deref())?;
                     ctx.note(tf("trn.dub_done", &[&out.file_name().unwrap_or_default().to_string_lossy()]));
                     ctx.files(vec![out]);
                 } else {

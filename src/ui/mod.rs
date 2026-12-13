@@ -53,7 +53,8 @@ pub struct App {
     trn_job: crate::transcribe::Job,
     tool_msg: Arc<std::sync::Mutex<String>>,
     tool_busy: Arc<std::sync::atomic::AtomicBool>,
-    tool_versions: Option<(Option<String>, Option<String>)>,
+    /// ffmpeg, yt-dlp і розмір моделі HT-Demucs (кешується до наступної дії з компонентами)
+    tool_versions: Option<(Option<String>, Option<String>, u64)>,
     gloss_from_text: bool,
     mqtt_password: String,
     gloss_result: Arc<std::sync::Mutex<Option<String>>>,

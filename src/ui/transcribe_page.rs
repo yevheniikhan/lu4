@@ -153,7 +153,15 @@ impl App {
             hint(ui, p, t("trn.speaker_voices_hint"));
             row(ui, p, t("trn.style"), |ui| ui.add(egui::TextEdit::singleline(&mut s.trn_tts_style).desired_width(ui.available_width())));
             row(ui, p, t("trn.max_speed"), |ui| ui.add(egui::Slider::new(&mut s.trn_max_speed, 1.0..=1.6).step_by(0.05).suffix("×")));
-            row(ui, p, t("trn.bg"), |ui| ui.add(egui::Slider::new(&mut s.trn_bg_volume, 0.0..=0.5).step_by(0.01).custom_formatter(|v, _| format!("{:.0}%", v * 100.0))));
+            row(ui, p, "", |ui| ui.add_enabled(crate::stems::AVAILABLE, egui::Checkbox::new(&mut s.trn_bg_separate, t("trn.bg_separate"))));
+            if !crate::stems::AVAILABLE {
+                hint(ui, p, t("stems.unavailable"));
+            } else if s.trn_bg_separate {
+                hint(ui, p, t("trn.bg_separate_hint"));
+            }
+            if !(s.trn_bg_separate && crate::stems::AVAILABLE) {
+                row(ui, p, t("trn.bg"), |ui| ui.add(egui::Slider::new(&mut s.trn_bg_volume, 0.0..=0.5).step_by(0.01).custom_formatter(|v, _| format!("{:.0}%", v * 100.0))));
+            }
             row(ui, p, "", |ui| ui.checkbox(&mut s.trn_keep_original, t("trn.keep_original")));
             hint(ui, p, t("trn.dub_hint"));
         }
@@ -220,24 +228,80 @@ impl App {
         }
         ui.add_space(6.0);
         if self.tool_versions.is_none() {
-            self.tool_versions = Some((tools::version(Tool::Ffmpeg), tools::version(Tool::YtDlp)));
+            self.tool_versions = Some((tools::version(Tool::Ffmpeg), tools::version(Tool::YtDlp), crate::stems::model_status().1));
         }
-        let (ff, yt) = self.tool_versions.clone().unwrap_or_default();
-        let show = |v: &Option<String>| v.clone().unwrap_or_else(|| t("trn.not_found").into());
-        row(ui, p, "ffmpeg", |ui| ui.label(RichText::new(show(&ff)).font(mono(11.0)).color(if ff.is_some() { p.text2 } else { p.warn })));
-        row(ui, p, "yt-dlp", |ui| ui.label(RichText::new(show(&yt)).font(mono(11.0)).color(if yt.is_some() { p.text2 } else { p.warn })));
+        let (ff, yt, demucs) = self.tool_versions.clone().unwrap_or_default();
         let busy = self.tool_busy.load(Ordering::Relaxed);
-        ui.add_enabled_ui(!busy, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                if cfg!(windows) && button(ui, p, Some(Icon::Export), t("trn.get_ffmpeg"), 0, 0.0, 26.0).clicked() {
-                    self.tool_task(|cb| tools::install_ffmpeg(cb).map(|p| p.display().to_string()));
-                }
-                if button(ui, p, Some(Icon::Export), if yt.is_some() { t("trn.update_ytdlp") } else { t("trn.get_ytdlp") }, 0, 0.0, 26.0).clicked() {
+        let show = |v: &Option<String>| v.clone().unwrap_or_else(|| t("trn.not_found").into());
+        let state = |ui: &mut egui::Ui, txt: String, ok: bool| {
+            ui.label(RichText::new(txt).font(mono(11.0)).color(if ok { p.text2 } else { p.warn }));
+        };
+        // ffmpeg
+        row(ui, p, "ffmpeg", |ui| state(ui, show(&ff), ff.is_some()));
+        if cfg!(windows) {
+            row(ui, p, "", |ui| {
+                ui.add_enabled_ui(!busy, |ui| {
+                    if button(ui, p, Some(Icon::Refresh), if ff.is_some() { t("comp.update") } else { t("comp.download") }, 0, 0.0, 24.0).clicked() {
+                        self.tool_task(|cb| tools::install_ffmpeg(cb).map(|p| p.display().to_string()));
+                    }
+                });
+            });
+        }
+        // yt-dlp
+        row(ui, p, "yt-dlp", |ui| state(ui, show(&yt), yt.is_some()));
+        row(ui, p, "", |ui| {
+            ui.add_enabled_ui(!busy, |ui| {
+                if button(ui, p, Some(Icon::Refresh), if yt.is_some() { t("comp.update") } else { t("comp.download") }, 0, 0.0, 24.0).clicked() {
                     if yt.is_some() {
                         self.tool_task(|_| tools::update_ytdlp());
                     } else {
                         self.tool_task(|cb| tools::install_ytdlp(cb).map(|p| p.display().to_string()));
                     }
+                }
+            });
+        });
+        // HT-Demucs: фон без голосу для озвучки
+        let dm = if !crate::stems::AVAILABLE {
+            t("comp.not_in_build").to_string()
+        } else if demucs > 0 {
+            tf("comp.downloaded", &[&format!("{:.0}", demucs as f64 / 1e6)])
+        } else {
+            t("comp.not_downloaded").to_string()
+        };
+        row(ui, p, "HT-Demucs", |ui| state(ui, dm, crate::stems::AVAILABLE && demucs > 0));
+        if crate::stems::AVAILABLE {
+            row(ui, p, "", |ui| {
+                ui.add_enabled_ui(!busy, |ui| {
+                    if button(ui, p, Some(Icon::Refresh), if demucs > 0 { t("comp.update") } else { t("comp.download") }, 0, 0.0, 24.0).clicked() {
+                        self.tool_task(|cb| crate::stems::download_model(&|d, t| cb(d, t)).map(|_| "HT-Demucs".to_string()));
+                    }
+                    if demucs > 0 && button(ui, p, Some(Icon::Close), t("comp.delete"), 0, 0.0, 24.0).clicked() {
+                        self.tool_task(|_| crate::stems::delete_model().map(|b| tf("comp.freed", &[&format!("{:.0}", b as f64 / 1e6)])));
+                    }
+                });
+            });
+        }
+        // DeepFilterNet: вбудований
+        row(ui, p, "DeepFilterNet 3", |ui| state(ui, if crate::voicefx::AVAILABLE { t("comp.builtin") } else { t("comp.not_in_build") }.to_string(), crate::voicefx::AVAILABLE));
+        ui.add_space(4.0);
+        row(ui, p, "", |ui| {
+            ui.add_enabled_ui(!busy, |ui| {
+                if button(ui, p, Some(Icon::Refresh), t("comp.update_all"), 1, 0.0, 26.0).clicked() {
+                    let (have_yt, have_dm) = (yt.is_some(), demucs > 0);
+                    self.tool_task(move |cb| {
+                        let mut done = Vec::new();
+                        if cfg!(windows) {
+                            tools::install_ffmpeg(cb)?;
+                            done.push("ffmpeg");
+                        }
+                        if have_yt { tools::update_ytdlp()?; } else { tools::install_ytdlp(cb)?; }
+                        done.push("yt-dlp");
+                        if have_dm && crate::stems::AVAILABLE {
+                            crate::stems::download_model(&|d, t| cb(d, t))?;
+                            done.push("HT-Demucs");
+                        }
+                        Ok(done.join(", "))
+                    });
                 }
                 if button(ui, p, Some(Icon::Folder), t("trn.tools_folder"), 0, 0.0, 26.0).clicked() {
                     let d = tools::tools_dir();
@@ -256,7 +320,6 @@ impl App {
         hint(ui, p, t("trn.tools_hint"));
         ui.add_space(8.0);
     }
-
     pub(super) fn tool_task(&mut self, f: impl FnOnce(&dyn Fn(u64, u64)) -> Result<String, String> + Send + 'static) {
         let (msg, busy) = (self.tool_msg.clone(), self.tool_busy.clone());
         busy.store(true, Ordering::Relaxed);
@@ -342,6 +405,7 @@ impl App {
             },
             bg_volume: s.trn_bg_volume,
             keep_original_track: s.trn_keep_original,
+            bg_separate: s.trn_bg_separate && crate::stems::AVAILABLE,
             profile: crate::transcribe::ProfileRef {
                 left: g.source_lang.clone(),
                 right: g.target_lang.clone(),

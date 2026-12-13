@@ -25,6 +25,8 @@ path = "src/bin/strila-node.rs"
 default = ["gui", "voice-removal"]
 # прибирання голосу оригіналу наживо (DeepFilterNet 3, модель вбудована в exe)
 voice-removal = ["dep:deep_filter", "dep:ndarray"]
+# фон без голосу для озвучки записів (HT-Demucs через ONNX Runtime; готові бінарники є лише для MSVC, тому вмикається в CI)
+stems = ["dep:stem-splitter-core"]
 # вікна (egui/eframe) і системні діалоги; strila-node збирається без них: --no-default-features
 gui = ["dep:eframe", "dep:rfd"]
 
@@ -33,6 +35,7 @@ eframe = { version = "=0.31.1", optional = true, default-features = false, featu
 egui = "=0.31.1"
 deep_filter = { git = "https://github.com/Rikorose/DeepFilterNet", tag = "v0.5.6", default-features = false, features = ["tract", "default-model"], optional = true }
 ndarray = { version = "0.15", optional = true }
+stem-splitter-core = { version = "=1.2.0", optional = true }
 cpal = "=0.15.3"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "net"] }
 tokio-tungstenite = { version = "=0.24.0", features = ["native-tls"] }

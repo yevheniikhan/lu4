@@ -117,6 +117,7 @@ pub struct Settings {
     pub trn_tts_style: String,
     pub trn_max_speed: f32,
     pub trn_bg_volume: f32,
+    pub trn_bg_separate: bool,
     pub trn_keep_original: bool,
     // трансляція субтитрів через MQTT
     pub mqtt_enabled: bool,
@@ -298,6 +299,7 @@ impl Default for Settings {
             trn_tts_style: "clear, calm, natural documentary narration".into(),
             trn_max_speed: 1.3,
             trn_bg_volume: 0.12,
+            trn_bg_separate: true,
             trn_keep_original: true,
             mqtt_enabled: false,
             mqtt_host: String::new(),

@@ -310,19 +310,31 @@ pub fn synthesize(client: &Client, o: &DubOpts, tr: &Transcript, out_wav: &Path,
 /// Зведення: нова доріжка (з оригіналом фоном), оригінальна доріжка другою, субтитри перекладу.
 /// Відео копіюється без перекодування. Повертає шлях результату.
 #[allow(clippy::too_many_arguments)]
+/// `background`: доріжка фону без голосу (HT-Demucs); без неї під озвучку кладеться приглушений оригінал.
 pub fn mux(original: &Path, dub_wav: &Path, srt: Option<&Path>, out_base: &Path, bg_volume: f32, keep_original: bool,
-           has_video: bool, src: &str, tgt: &str) -> Result<PathBuf, String> {
+           has_video: bool, src: &str, tgt: &str, background: Option<&Path>) -> Result<PathBuf, String> {
     let ff = tools::find(Tool::Ffmpeg).ok_or("ffmpeg not found")?;
     let dur = crate::media::duration(original).unwrap_or(0.0);
     let try_ext = |ext: &str| -> Result<PathBuf, String> {
         let out = out_base.with_extension(ext);
         let mut c = tools::command(&ff);
         c.args(["-hide_banner", "-loglevel", "error", "-y", "-i"]).arg(original).arg("-i").arg(dub_wav);
+        // входи: 0 оригінал, 1 озвучка, далі фон (якщо є) і субтитри
+        let mut next = 2;
+        let bg_in = background.map(|b| {
+            c.arg("-i").arg(b);
+            next += 1;
+            next - 1
+        });
         let with_subs = has_video && srt.is_some();
+        let subs_in = next;
         if let (true, Some(s)) = (with_subs, srt) {
             c.arg("-i").arg(s);
         }
-        let filter = if bg_volume > 0.001 {
+        let filter = if let Some(i) = bg_in {
+            // фон без голосу: на повній гучності, під озвучкою
+            format!("[{i}:a:0]aresample=48000[bg];[1:a]aresample=48000,apad[d];[bg][d]amix=inputs=2:duration=first:normalize=0[mix]")
+        } else if bg_volume > 0.001 {
             format!("[0:a:0]volume={bg_volume:.3},aresample=48000[bg];[1:a]aresample=48000,apad[d];[bg][d]amix=inputs=2:duration=first:normalize=0[mix]")
         } else {
             "[1:a]aresample=48000,apad[mix]".to_string()
@@ -340,7 +352,7 @@ pub fn mux(original: &Path, dub_wav: &Path, srt: Option<&Path>, out_base: &Path,
             c.args(["-metadata:s:a:1", &format!("language={}", iso3(src)), "-disposition:a:1", "0"]);
         }
         if with_subs {
-            c.args(["-map", "2:0", "-c:s", if ext == "mp4" { "mov_text" } else { "srt" }, "-metadata:s:s:0", &format!("language={}", iso3(tgt))]);
+            c.args(["-map", &format!("{subs_in}:0"), "-c:s", if ext == "mp4" { "mov_text" } else { "srt" }, "-metadata:s:s:0", &format!("language={}", iso3(tgt))]);
         }
         if dur > 0.0 {
             c.args(["-t", &format!("{dur:.3}")]);
@@ -423,7 +435,7 @@ mod tests {
         w.finalize().unwrap();
         let srt = dir.join("t.srt");
         std::fs::write(&srt, "1\n00:00:00,000 --> 00:00:02,000\nПривіт\n").unwrap();
-        let out = mux(&src, &wav, Some(&srt), &dir.join("out"), 0.15, true, true, "en", "uk").unwrap();
+        let out = mux(&src, &wav, Some(&srt), &dir.join("out"), 0.15, true, true, "en", "uk", None).unwrap();
         assert!(out.extension().unwrap() == "mp4");
         let probe = tools::find(Tool::Ffprobe).unwrap();
         let o = tools::command(&probe).args(["-v", "error", "-show_entries", "stream=codec_type:stream_tags=language", "-of", "csv=p=0"]).arg(&out).output().unwrap();
@@ -431,6 +443,13 @@ mod tests {
         assert!(s.contains("video") && s.contains("audio,ukr") && s.contains("audio,eng") && s.contains("subtitle,ukr"), "{s}");
         let d = crate::media::duration(&out).unwrap();
         assert!((d - 6.0).abs() < 0.3, "{d}");
+        // з окремою доріжкою фону: входи зсуваються, субтитри мають лишитися
+        let bg = dir.join("bg.wav");
+        assert!(tools::command(&ff).args(["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "sine=f=120:d=6", "-ac", "2", "-y"]).arg(&bg).status().unwrap().success());
+        let out2 = mux(&src, &wav, Some(&srt), &dir.join("out2"), 0.15, false, true, "en", "uk", Some(&bg)).unwrap();
+        let o = tools::command(&probe).args(["-v", "error", "-show_entries", "stream=codec_type:stream_tags=language", "-of", "csv=p=0"]).arg(&out2).output().unwrap();
+        let s2 = String::from_utf8_lossy(&o.stdout);
+        assert!(s2.contains("video") && s2.contains("audio,ukr") && !s2.contains("audio,eng") && s2.contains("subtitle,ukr"), "{s2}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

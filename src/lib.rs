@@ -12,6 +12,7 @@ pub mod mqtt;
 pub mod net;
 pub mod refine;
 pub mod report;
+pub mod stems;
 pub mod schedule;
 pub mod secrets;
 pub mod tools;

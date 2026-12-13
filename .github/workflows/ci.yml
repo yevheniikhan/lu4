@@ -32,11 +32,12 @@ jobs:
           "version=$v" >> $env:GITHUB_OUTPUT
           Write-Host "STRILA $v"
 
+      # stems: розділення на голос і фон (ONNX Runtime має готові бінарники лише для MSVC)
       - name: Test
-        run: cargo test --release --locked
+        run: cargo test --release --locked --features stems
 
       - name: Build
-        run: cargo build --release --locked
+        run: cargo build --release --locked --features stems
 
       - name: Package
         shell: pwsh
@@ -44,6 +45,8 @@ jobs:
           $name = "strila-${{ steps.ver.outputs.version }}-windows-x64"
           New-Item -ItemType Directory -Force -Path "dist/$name" | Out-Null
           Copy-Item target/release/strila.exe "dist/$name/"
+          # якщо ONNX Runtime під'єднано динамічно, його DLL має лежати поруч з exe
+          Get-ChildItem target/release -Filter "onnxruntime*.dll" -ErrorAction SilentlyContinue | Copy-Item -Destination "dist/$name/"
           Copy-Item README.md, LICENSE, CHANGELOG.md "dist/$name/"
           Copy-Item -Recurse docs "dist/$name/docs"
           Copy-Item -Recurse profiles "dist/$name/profiles"
