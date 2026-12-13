@@ -29,7 +29,7 @@ fn read_file() -> HashMap<String, String> {
 }
 
 /// Назви служб у сховищі облікових даних, якими користувалися попередні версії.
-const LEGACY_SERVICES: &[&str] = &[crate::config::LEGACY_APP_DIR, "Uluelu", "LiveTranslatorUA"];
+const LEGACY_SERVICES: &[&str] = &["Uluelu", "LiveTranslatorUA"];
 
 impl Secrets {
     pub fn new() -> Self {
