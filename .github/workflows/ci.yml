@@ -33,6 +33,23 @@ jobs:
           Write-Host "STRILA $v"
 
       # stems: розділення на голос і фон (ONNX Runtime має готові бінарники лише для MSVC)
+      # ort-sys links DLLs into the folder above its OUT_DIR and into examples/ and deps/ next to it;
+      # with Cargo's newer build-dir layout those two folders do not exist yet, so the build script fails.
+      - name: Prepare ONNX Runtime DLL folders
+        shell: pwsh
+        run: New-Item -ItemType Directory -Force target/release/build/examples, target/release/build/deps | Out-Null
+
+      - name: Build tests
+        run: cargo test --release --locked --features stems --no-run
+
+      # put the ONNX Runtime DLLs where the test binaries and strila.exe are looked up
+      - name: Place ONNX Runtime DLLs
+        shell: pwsh
+        run: |
+          Get-ChildItem target/release/build -File -Filter *.dll -ErrorAction SilentlyContinue |
+            ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination target/release/, target/release/deps/ -Force }
+          Get-ChildItem target/release -File -Filter *.dll | Select-Object Name, Length
+
       - name: Test
         run: cargo test --release --locked --features stems
 
@@ -46,7 +63,10 @@ jobs:
           New-Item -ItemType Directory -Force -Path "dist/$name" | Out-Null
           Copy-Item target/release/strila.exe "dist/$name/"
           # якщо ONNX Runtime під'єднано динамічно, його DLL має лежати поруч з exe
-          Get-ChildItem target/release -Filter "onnxruntime*.dll" -ErrorAction SilentlyContinue | Copy-Item -Destination "dist/$name/"
+          foreach ($dll in "DirectML.dll", "onnxruntime.dll", "onnxruntime_providers_shared.dll") {
+            $f = Get-ChildItem target/release -Recurse -Filter $dll -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($f) { Copy-Item -LiteralPath $f.FullName -Destination "dist/$name/" }
+          }
           Copy-Item README.md, LICENSE, CHANGELOG.md "dist/$name/"
           Copy-Item -Recurse docs "dist/$name/docs"
           Copy-Item -Recurse profiles "dist/$name/profiles"
