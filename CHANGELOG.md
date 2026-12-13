@@ -5,6 +5,16 @@ All notable changes to STRILA are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.0-beta] - 2026-12-13
+
+### Changed
+- New name **STRILA** (Smart Translation; Smart TRanslation In Live Audio). New names: `strila.exe`,
+  `strila-node`, archives `strila-<version>-windows-x64.zip`, node image `ghcr.io/yevheniikhan/strila-node`,
+  hub workers `strila-hub` and `strila-gw`, repository `yevheniikhan/strila`. Entries below keep the old name.
+- On first start STRILA copies settings, profiles and logs from `%APPDATA%\STRILA` (the old folder stays as a
+  backup), moves downloaded tools from `%LOCALAPPDATA%\STRILA`, and takes API keys saved under the old name.
+  The dialogue folder you chose is kept as it is.
+
 ## [0.3.2-beta] - 2026-12-13
 
 ### Fixed

@@ -15,7 +15,7 @@ Windows SChannel through `native-tls`, graphics use OpenGL through `glow`.
 
 ```bat
 git clone https://github.com/yevheniikhan/strila.git
-cd strila
+cd STRILA
 build.bat
 ```
 

@@ -3,6 +3,10 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 pub const APP_NAME: &str = "STRILA";
+/// Повна назва, яку розшифровує акронім.
+pub const APP_FULL_NAME: &str = "Smart Translation";
+/// Тека налаштувань і даних попередньої назви (0.1–0.3.2), звідки переносимо все під час першого запуску.
+pub const LEGACY_APP_DIR: &str = "STRILA";
 /// Версія для показу: «0.1.2 beta».
 pub fn version_label() -> String {
     let v = APP_VERSION;
@@ -38,10 +42,72 @@ pub const CONFIG_REV: u32 = 1;
 pub const INSTRUCTION_MAX_CHARS: usize = 12_000;
 
 pub fn app_dir() -> PathBuf {
+    migrate_legacy_dirs();
     let base = dirs::config_dir().unwrap_or_else(|| PathBuf::from("."));
     let p = base.join(APP_NAME);
     let _ = std::fs::create_dir_all(&p);
     p
+}
+
+/// Тека даних (інструменти ffmpeg і yt-dlp): %LOCALAPPDATA%\STRILA.
+pub fn data_dir() -> PathBuf {
+    migrate_legacy_dirs();
+    dirs::data_local_dir().unwrap_or_else(|| PathBuf::from(".")).join(APP_NAME)
+}
+
+/// Перенесення з попередньої назви (STRILA) під час першого запуску STRILA: налаштування, профілі й журнал
+/// копіюються (стара тека лишається як резервна копія), інструменти переносяться. Ключі API
+/// переносяться окремо, під час першого читання (див. secrets.rs).
+fn migrate_legacy_dirs() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        if let Some(base) = dirs::config_dir() {
+            if let Some(n) = migrate_dir(&base.join(LEGACY_APP_DIR), &base.join(APP_NAME), false) {
+                log::info!("Налаштування перенесено з теки {LEGACY_APP_DIR} ({n} файлів)");
+            }
+        }
+        if let Some(base) = dirs::data_local_dir() {
+            migrate_dir(&base.join(LEGACY_APP_DIR), &base.join(APP_NAME), true);
+        }
+    });
+}
+
+/// Переносить `old` у `new`, лише якщо `new` ще немає або вона порожня. Повертає кількість файлів.
+fn migrate_dir(old: &std::path::Path, new: &std::path::Path, move_it: bool) -> Option<usize> {
+    if !old.is_dir() || old == new {
+        return None;
+    }
+    if new.is_dir() && std::fs::read_dir(new).map(|mut d| d.next().is_some()).unwrap_or(true) {
+        return None;
+    }
+    if move_it {
+        let _ = std::fs::remove_dir(new);
+        if std::fs::rename(old, new).is_ok() {
+            return Some(0);
+        }
+    }
+    fn copy(from: &std::path::Path, to: &std::path::Path, n: &mut usize) -> std::io::Result<()> {
+        std::fs::create_dir_all(to)?;
+        for e in std::fs::read_dir(from)? {
+            let e = e?;
+            let (src, dst) = (e.path(), to.join(e.file_name()));
+            if e.file_type()?.is_dir() {
+                copy(&src, &dst, n)?;
+            } else {
+                std::fs::copy(&src, &dst)?;
+                *n += 1;
+            }
+        }
+        Ok(())
+    }
+    let mut n = 0;
+    match copy(old, new, &mut n) {
+        Ok(()) => Some(n),
+        Err(e) => {
+            log::warn!("Не вдалося перенести {}: {e}", old.display());
+            None
+        }
+    }
 }
 
 pub fn default_output_dir() -> PathBuf {
@@ -663,6 +729,27 @@ pub fn to_hex(c: [u8; 3]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn migrates_legacy_folder_once() {
+        let root = std::env::temp_dir().join(format!("strila-mig-{}", std::process::id()));
+        let (old, new) = (root.join("STRILA"), root.join("STRILA"));
+        std::fs::create_dir_all(old.join("logs")).unwrap();
+        std::fs::write(old.join("settings.json"), "{}").unwrap();
+        std::fs::write(old.join("logs").join("app.log"), "x").unwrap();
+        assert_eq!(migrate_dir(&old, &new, false), Some(2));
+        assert!(new.join("settings.json").is_file() && new.join("logs").join("app.log").is_file());
+        assert!(old.join("settings.json").is_file(), "стара тека лишається як резервна копія");
+        std::fs::write(new.join("settings.json"), "{\"ui_lang\":\"en\"}").unwrap();
+        assert_eq!(migrate_dir(&old, &new, false), None, "наявні налаштування STRILA не перезаписуються");
+        let (o2, n2) = (root.join("tools-old"), root.join("tools-new"));
+        std::fs::create_dir_all(&o2).unwrap();
+        std::fs::write(o2.join("yt-dlp.exe"), "x").unwrap();
+        std::fs::create_dir_all(&n2).unwrap();
+        assert!(migrate_dir(&o2, &n2, true).is_some());
+        assert!(n2.join("yt-dlp.exe").is_file() && !o2.exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
     #[test]
     fn reverse_effective() {
         let mut s = Settings::default();

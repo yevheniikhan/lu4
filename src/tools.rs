@@ -27,9 +27,9 @@ impl Tool {
     }
 }
 
-/// Тека інструментів: %LOCALAPPDATA%\STRILA\tools (Windows) або ~/.local/share/strila/tools.
+/// Тека інструментів: %LOCALAPPDATA%\STRILA\tools (Windows) або ~/.local/share/STRILA/tools.
 pub fn tools_dir() -> PathBuf {
-    dirs::data_local_dir().unwrap_or_else(|| PathBuf::from(".")).join(crate::config::APP_NAME).join("tools")
+    crate::config::data_dir().join("tools")
 }
 
 /// Повний шлях до інструмента: спершу тека STRILA, потім PATH.

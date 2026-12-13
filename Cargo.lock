@@ -1887,39 +1887,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
-name = "strila"
-version = "0.3.2-beta"
-dependencies = [
- "base64",
- "chrono",
- "cpal",
- "dirs",
- "eframe",
- "egui",
- "futures-util",
- "hound",
- "html-escape",
- "keyring",
- "log",
- "native-tls",
- "open",
- "pulldown-cmark",
- "regex",
- "rfd",
- "rsa",
- "rumqttc",
- "serde",
- "serde_json",
- "sha2",
- "symphonia",
- "tokio",
- "tokio-tungstenite",
- "ureq",
- "winresource",
- "zip",
-]
-
-[[package]]
 name = "mach2"
 version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3473,6 +3440,39 @@ name = "static_assertions"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
+
+[[package]]
+name = "strila"
+version = "0.4.0-beta"
+dependencies = [
+ "base64",
+ "chrono",
+ "cpal",
+ "dirs",
+ "eframe",
+ "egui",
+ "futures-util",
+ "hound",
+ "html-escape",
+ "keyring",
+ "log",
+ "native-tls",
+ "open",
+ "pulldown-cmark",
+ "regex",
+ "rfd",
+ "rsa",
+ "rumqttc",
+ "serde",
+ "serde_json",
+ "sha2",
+ "symphonia",
+ "tokio",
+ "tokio-tungstenite",
+ "ureq",
+ "winresource",
+ "zip",
+]
 
 [[package]]
 name = "strum"

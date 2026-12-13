@@ -288,7 +288,7 @@ impl App {
             // логотип
             let (r, _) = ui.allocate_exact_size(Vec2::new(20.0, 20.0), Sense::hover());
             paint_logo(ui.painter(), r, if p.dark { p.text } else { Color32::BLACK });
-            ui.label(RichText::new(APP_NAME).font(semibold(16.0)).color(p.text));
+            ui.label(RichText::new(APP_NAME).font(semibold(16.0)).color(p.text)).on_hover_text(APP_FULL_NAME);
             ui.label(RichText::new(version_label()).font(ui_font(11.0)).color(p.text3))
                 .on_hover_text(format!("{APP_VERSION} · build {}", build_id()));
             vsep(ui, p, 28.0);

@@ -5,6 +5,8 @@
 
 # STRILA
 
+*Smart Translation (STRILA, від «Smart TRanslation In Live Audio»; і так, «стріла»).*
+
 **Синхронний переклад мовлення англійська ⇄ українська для Windows** на базі Gemini Live Translate.
 Програма слухає мовця (мікрофон, звук Zoom / Meet / Webex або аудіофайл), показує оригінал і переклад
 у реальному часі, озвучує переклад, виводить субтитри поверх усіх вікон і зберігає весь діалог.
@@ -96,7 +98,7 @@ build.bat
 <a id="english"></a>
 ## English
 
-**STRILA** listens to a speaker (microphone, Zoom / Meet / Webex audio or an audio file), shows the original and the
+**STRILA** (Smart Translation: Smart TRanslation In Live Audio) listens to a speaker (microphone, Zoom / Meet / Webex audio or an audio file), shows the original and the
 translation side by side in real time, voices the translation, draws subtitles on top of every window and keeps
 the whole dialogue.
 

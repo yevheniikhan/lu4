@@ -10,7 +10,7 @@ fn main() {
             let mut res = winresource::WindowsResource::new();
             res.set_icon("assets/strila.ico")
                 .set("ProductName", "STRILA")
-                .set("FileDescription", "STRILA: live speech translation")
+                .set("FileDescription", "STRILA: Smart Translation")
                 .set("CompanyName", "Yevhenii Khan")
                 .set("LegalCopyright", "© 2026 Yevhenii Khan, MIT licence")
                 .set("OriginalFilename", "strila.exe");
