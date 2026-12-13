@@ -1,6 +1,6 @@
 # STRILA: посібник користувача
 
-Версія 0.1.4 beta · [English version](../en/user-guide.md)
+Версія 0.4.1 beta · [English version](../en/user-guide.md)
 
 ## Зміст
 
