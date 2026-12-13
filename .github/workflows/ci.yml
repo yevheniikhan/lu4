@@ -47,7 +47,10 @@ jobs:
         shell: pwsh
         run: |
           Get-ChildItem target/release/build -File -Filter *.dll -ErrorAction SilentlyContinue |
-            ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination target/release/, target/release/deps/ -Force }
+            ForEach-Object {
+              Copy-Item -LiteralPath $_.FullName -Destination target/release/ -Force
+              Copy-Item -LiteralPath $_.FullName -Destination target/release/deps/ -Force
+            }
           Get-ChildItem target/release -File -Filter *.dll | Select-Object Name, Length
 
       - name: Test
