@@ -71,9 +71,16 @@ jobs:
           Copy-Item target/release/strila.exe "dist/$name/"
           # якщо ONNX Runtime під'єднано динамічно, його DLL має лежати поруч з exe
           foreach ($dll in "DirectML.dll", "onnxruntime.dll", "onnxruntime_providers_shared.dll") {
-            $f = Get-ChildItem target/release -Recurse -Filter $dll -ErrorAction SilentlyContinue | Select-Object -First 1
-            if ($f) { Copy-Item -LiteralPath $f.FullName -Destination "dist/$name/" }
+            $f = Get-ChildItem target/release -Recurse -Filter $dll -ErrorAction SilentlyContinue |
+              Where-Object { -not $_.LinkType } | Select-Object -First 1
+            if (-not $f) {
+              # ort-sys may leave only symbolic links: copy the file they point to
+              $l = Get-ChildItem target/release -Recurse -Filter $dll -ErrorAction SilentlyContinue | Select-Object -First 1
+              if ($l) { $f = Get-Item -LiteralPath ($l.ResolvedTarget ?? $l.Target) }
+            }
+            if ($f) { Copy-Item -LiteralPath $f.FullName -Destination "dist/$name/$dll" }
           }
+          Get-ChildItem "dist/$name" -File | Select-Object Name, Length | Format-Table -AutoSize | Out-String | Write-Host
           Copy-Item README.md, LICENSE, CHANGELOG.md "dist/$name/"
           Copy-Item -Recurse docs "dist/$name/docs"
           Copy-Item -Recurse profiles "dist/$name/profiles"
