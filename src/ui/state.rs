@@ -41,6 +41,10 @@ pub struct Live {
     pub metrics_rev: Option<Metrics>,
     pub running_rev: bool,
     pub partial_rev: [bool; 2],
+    /// панелі транскрипту показують нараду: зліва співрозмовники, справа я
+    pub meeting_view: bool,
+    /// іде живе розпізнавання наради
+    pub meeting_live: bool,
 }
 
 impl Default for Live {
@@ -60,6 +64,8 @@ impl Default for Live {
             metrics_rev: None,
             running_rev: false,
             partial_rev: [false, false],
+            meeting_view: false,
+            meeting_live: false,
         }
     }
 }
@@ -101,8 +107,12 @@ pub struct Shared {
     pub ctrl_rev: Controller,
     /// запис наради без перекладу
     pub meeting: Mutex<Option<crate::meeting::Recorder>>,
-    /// записаний файл наради, який сторінка транскрипції має взяти в роботу
-    pub meeting_done: Mutex<Option<std::path::PathBuf>>,
+    /// записана нарада, яку сторінка транскрипції має взяти в роботу
+    pub meeting_done: Mutex<Option<MeetingDone>>,
+    /// репліки живого розпізнавання поточної наради
+    pub meeting_segs: Mutex<Option<Arc<Mutex<Vec<crate::transcribe::Segment>>>>>,
+    /// зупинка запису ще триває (зведення доріжок, останні фрази)
+    pub meeting_busy: std::sync::atomic::AtomicBool,
     pub dialogue: Arc<Mutex<DialogueStore>>,
     pub secrets: Arc<Secrets>,
     pub restart_pending: AtomicBool,
@@ -130,6 +140,8 @@ impl Shared {
             ctrl, ctrl_rev,
             meeting: Mutex::new(None),
             meeting_done: Mutex::new(None),
+            meeting_segs: Mutex::new(None),
+            meeting_busy: Default::default(),
             dialogue: Arc::new(Mutex::new(DialogueStore::new(root))),
             secrets: Arc::new(Secrets::new()),
             restart_pending: AtomicBool::new(false),
@@ -197,6 +209,7 @@ impl Shared {
         {
             let mut live = self.live.lock().unwrap();
             live.starting = true;
+            live.meeting_view = false;
             live.add_event_line(format!("{} → {} · {}", s.source_lang.to_uppercase(), s.target_lang.to_uppercase(),
                                         chrono::Local::now().format("%H:%M:%S")), s.is_reverse());
             live.set_status(tf("st.starting", &[&s.source_lang.to_uppercase(), &s.target_lang.to_uppercase()]), Level::Info);
@@ -216,6 +229,7 @@ impl Shared {
         {
             let mut live = self.live.lock().unwrap();
             live.starting = true;
+            live.meeting_view = false;
             live.add_event_line(format!("{} ⇄ {} · {}", f.source_lang.to_uppercase(), f.target_lang.to_uppercase(),
                                         chrono::Local::now().format("%H:%M:%S")), false);
             live.set_status(tf("st.starting_both", &[&f.source_lang.to_uppercase(), &f.target_lang.to_uppercase()]), Level::Info);
@@ -226,33 +240,155 @@ impl Shared {
         self.repaint_all();
     }
 
-    /// Запис наради (Ctrl+R): старт або зупинка; після зупинки файл передається на транскрипцію.
-    pub fn toggle_meeting(&self) {
+    /// Запис наради (Ctrl+Shift+R): старт або зупинка. Під час запису репліки розпізнаються наживо
+    /// (Gemini Transcribe Live або Whisper), після зупинки з них робиться підсумок.
+    pub fn toggle_meeting(self: &Arc<Self>) {
+        if self.meeting_busy.load(Ordering::Relaxed) {
+            return;
+        }
         let rec = self.meeting.lock().unwrap().take();
         match rec {
             Some(r) => {
+                self.meeting_busy.store(true, Ordering::Relaxed);
                 self.status(t("meet.stopping").into(), Level::Info);
-                match r.stop() {
-                    Ok(path) => {
-                        let auto = self.settings.lock().unwrap().meet_auto;
-                        self.status(tf("meet.saved", &[&path.display()]), Level::Ok);
-                        if auto {
-                            *self.meeting_done.lock().unwrap() = Some(path);
-                        }
+                let sh = self.clone();
+                let segs = self.meeting_segs.lock().unwrap().take();
+                std::thread::Builder::new().name("meeting-stop".into()).spawn(move || {
+                    let folder = r.folder.clone();
+                    let res = r.stop();
+                    {
+                        let mut live = sh.live.lock().unwrap();
+                        live.partial = [String::new(), String::new()];
+                        live.ov_partial = [String::new(), String::new()];
+                        live.meeting_live = false;
                     }
-                    Err(e) => self.status(tf("meet.failed", &[&e]), Level::Error),
-                }
+                    match res {
+                        Ok(path) => {
+                            let auto = sh.settings.lock().unwrap().meet_auto;
+                            sh.status(tf("meet.saved", &[&path.display()]), Level::Ok);
+                            let live_tr = segs.map(|s| s.lock().unwrap().clone()).filter(|v| !v.is_empty()).map(|segments| {
+                                let title = folder.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                                crate::transcribe::Transcript { title: format!("Meeting {title}"), source: path.display().to_string(),
+                                    duration_s: segments.last().map(|s| s.end).unwrap_or(0.0), timed: true, segments,
+                                    ..Default::default() }
+                            });
+                            if let Some(tr) = &live_tr {
+                                tr.save(&folder, "_live");
+                            }
+                            if auto {
+                                *sh.meeting_done.lock().unwrap() = Some(MeetingDone { path, live: live_tr });
+                            }
+                        }
+                        Err(e) => sh.status(tf("meet.failed", &[&e]), Level::Error),
+                    }
+                    sh.meeting_busy.store(false, Ordering::Relaxed);
+                    sh.repaint_all();
+                }).ok();
             }
             None => {
                 let s = self.settings.lock().unwrap().clone();
-                match crate::meeting::Recorder::start(&s) {
+                let folder = crate::meeting::new_folder(std::path::Path::new(&s.output_dir));
+                if let Err(e) = std::fs::create_dir_all(&folder) {
+                    self.status(tf("meet.failed", &[&e.to_string()]), Level::Error);
+                    return;
+                }
+                let t0 = std::time::Instant::now();
+                let segs: Arc<Mutex<Vec<crate::transcribe::Segment>>> = Default::default();
+                let files = Arc::new(LiveFiles::new(&folder));
+                // текст наради показується в панелях транскрипту, якщо зараз не йде переклад
+                let show = !self.ctrl.is_running();
+                if show {
+                    let mut live = self.live.lock().unwrap();
+                    live.clear_text();
+                    live.meeting_view = true;
+                    live.add_event_line(format!("{} · {}", t("tog.meeting"), chrono::Local::now().format("%H:%M")), false);
+                }
+                self.live.lock().unwrap().meeting_live = true;
+                let weak = Arc::downgrade(self);
+                let (segs2, files2) = (segs.clone(), files.clone());
+                let on: crate::livetx::OnEvent = Arc::new(move |ev| {
+                    if let Some(sh) = weak.upgrade() {
+                        sh.on_meeting_event(ev, &segs2, &files2);
+                    }
+                });
+                let weak = Arc::downgrade(self);
+                let status: crate::livetx::OnStatus = Arc::new(move |m, l| {
+                    if let Some(sh) = weak.upgrade() { sh.status(m, l); }
+                });
+                let lang: Option<String> = match s.trn_language.as_str() {
+                    "uk" | "en" => Some(s.trn_language.clone()),
+                    _ => None,
+                };
+                let live: Option<Arc<dyn crate::livetx::Feeder>> = match s.meet_live.as_str() {
+                    "gemini" => {
+                        let (s2, secrets) = (s.clone(), self.secrets.clone());
+                        let ep: Arc<dyn Fn(&str) -> Result<crate::gemini::Endpoint, String> + Send + Sync> = Arc::new(move |model: &str| {
+                            let mut x = s2.clone();
+                            x.model = model.to_string();
+                            crate::gemini::build_endpoint(&x, &secrets).map_err(|e| e.to_string())
+                        });
+                        let langs: Vec<String> = lang.iter().map(|l| if l == "uk" { "uk-UA".to_string() } else { "en-US".to_string() }).collect();
+                        match crate::livetx::GeminiLive::start(ep, langs, t0, on, status) {
+                            Ok(g) => Some(Arc::new(g)),
+                            Err(e) => { self.status(tf("live.failed", &[&e]), Level::Warn); None }
+                        }
+                    }
+                    "whisper" => {
+                        let model = crate::whisper::model_path(&s.trn_whisper_model);
+                        match crate::livetx::WhisperLive::start(model, lang, String::new(), t0, on, status) {
+                            Ok(w) => Some(Arc::new(w)),
+                            Err(e) => { self.status(tf("live.failed", &[&e]), Level::Warn); None }
+                        }
+                    }
+                    _ => None,
+                };
+                let has_live = live.is_some();
+                match crate::meeting::Recorder::start(&s, folder, t0, live) {
                     Ok(r) => {
                         self.status(tf("meet.started", &[&r.others_name, &r.mic_name]), Level::Ok);
                         *self.meeting.lock().unwrap() = Some(r);
+                        *self.meeting_segs.lock().unwrap() = if has_live { Some(segs) } else { None };
                     }
-                    Err(e) => self.status(tf("meet.failed", &[&e]), Level::Error),
+                    Err(e) => {
+                        self.live.lock().unwrap().meeting_live = false;
+                        self.status(tf("meet.failed", &[&e]), Level::Error);
+                    }
                 }
             }
+        }
+        self.repaint_all();
+    }
+
+    /// Репліка живого розпізнавання наради: у файли, у підсумковий транскрипт і на екран.
+    fn on_meeting_event(&self, ev: crate::livetx::Event, segs: &Mutex<Vec<crate::transcribe::Segment>>, files: &LiveFiles) {
+        let who = if ev.ch == 0 { t("meet.others") } else { t("meet.me") };
+        if ev.kind == crate::livetx::Kind::Final {
+            segs.lock().unwrap().push(crate::transcribe::Segment { start: ev.start, end: ev.end, speaker: who.to_string(), text: ev.text.clone() });
+            files.append(ev.start, ev.end, who, &ev.text);
+        }
+        {
+            let mut live = self.live.lock().unwrap();
+            if !live.meeting_view {
+                return; // іде переклад: текст наради лише у файлах
+            }
+            let i = ev.ch.min(1);
+            match ev.kind {
+                crate::livetx::Kind::Partial => {
+                    live.partial[i] = ev.text.clone();
+                    live.ov_partial[i] = ev.text;
+                }
+                crate::livetx::Kind::Final => {
+                    live.partial[i].clear();
+                    live.ov_partial[i].clear();
+                    let time = chrono::Local::now().format("%H:%M:%S").to_string();
+                    let lang = ev.lang.split('-').next().unwrap_or("").to_string();
+                    live.lines[i].push_back(Line { time, lang, text: ev.text.clone(), reverse: i == 1, event: false });
+                    while live.lines[i].len() > 4000 { live.lines[i].pop_front(); }
+                    live.ov_lines[i].push_back(ev.text);
+                    while live.ov_lines[i].len() > 30 { live.ov_lines[i].pop_front(); }
+                }
+            }
+            live.ov_last_update = Instant::now();
         }
         self.repaint_all();
     }
@@ -534,4 +670,44 @@ pub fn spawn_timer(shared: Arc<Shared>) {
             }
         }
     }).expect("timer thread");
+}
+
+/// Нарада, записана й готова до транскрипції чи підсумку.
+pub struct MeetingDone {
+    pub path: std::path::PathBuf,
+    /// транскрипт, розпізнаний наживо під час запису (якщо було живе розпізнавання)
+    pub live: Option<crate::transcribe::Transcript>,
+}
+
+/// Файли живого транскрипту наради, що доповнюються після кожної репліки:
+/// live_transcript.txt (час, хто, текст) і live_subtitles.srt.
+pub struct LiveFiles {
+    inner: Mutex<Option<(std::fs::File, std::fs::File, usize)>>,
+}
+
+impl LiveFiles {
+    pub fn new(folder: &std::path::Path) -> Self {
+        let open = |n: &str| std::fs::OpenOptions::new().create(true).append(true).open(folder.join(n));
+        let inner = match (open("live_transcript.txt"), open("live_subtitles.srt")) {
+            (Ok(a), Ok(b)) => Some((a, b, 0)),
+            _ => None,
+        };
+        Self { inner: Mutex::new(inner) }
+    }
+
+    pub fn append(&self, start: f64, end: f64, who: &str, text: &str) {
+        use std::io::Write;
+        let mut g = self.inner.lock().unwrap();
+        let Some((txt, srt, n)) = g.as_mut() else { return };
+        *n += 1;
+        let _ = writeln!(txt, "[{}] {who}: {text}", crate::transcribe::hms(start));
+        let _ = writeln!(srt, "{n}\n{} --> {}\n{who}: {text}\n", srt_time(start), srt_time(end.max(start + 0.5)));
+        let _ = txt.flush();
+        let _ = srt.flush();
+    }
+}
+
+fn srt_time(t: f64) -> String {
+    let ms = (t.max(0.0) * 1000.0).round() as u64;
+    format!("{:02}:{:02}:{:02},{:03}", ms / 3_600_000, ms / 60_000 % 60, ms / 1000 % 60, ms % 1000)
 }

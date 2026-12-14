@@ -6,6 +6,7 @@ pub mod dub;
 pub mod gemini;
 pub mod genai;
 pub mod i18n;
+pub mod livetx;
 pub mod logging;
 pub mod meeting;
 pub mod media;

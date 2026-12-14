@@ -128,6 +128,10 @@ pub struct Settings {
     pub meet_mic: String,
     /// після зупинки одразу транскрибувати й підсумувати
     pub meet_auto: bool,
+    /// живе розпізнавання під час запису: «gemini» (Gemini Transcribe Live), «whisper» або «off»
+    pub meet_live: String,
+    /// після зупинки перерозпізнати весь запис (точніше, з розділенням мовців), а не брати живий транскрипт
+    pub meet_retranscribe: bool,
     pub trn_keep_original: bool,
     // трансляція субтитрів через MQTT
     pub mqtt_enabled: bool,
@@ -318,6 +322,8 @@ impl Default for Settings {
             meet_device: DEV_DEFAULT.into(),
             meet_mic: DEV_DEFAULT.into(),
             meet_auto: true,
+            meet_live: "gemini".into(),
+            meet_retranscribe: false,
             trn_keep_original: true,
             mqtt_enabled: false,
             mqtt_host: String::new(),
@@ -519,6 +525,9 @@ impl Settings {
         }
         if self.trn_whisper_model.trim().is_empty() {
             self.trn_whisper_model = crate::whisper::DEFAULT_MODEL.into();
+        }
+        if !["gemini", "whisper", "off"].contains(&self.meet_live.as_str()) {
+            self.meet_live = "gemini".into();
         }
         if !["system", "loopback", "device"].contains(&self.meet_source.as_str()) {
             self.meet_source = "loopback".into();

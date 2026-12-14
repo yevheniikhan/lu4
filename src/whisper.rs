@@ -221,53 +221,84 @@ pub fn dir_size(p: &std::path::Path) -> u64 {
         .sum()
 }
 
-/// Розпізнає 16 кГц моно-сигнал. `lang`: код мови («uk», «en») або None для автовизначення.
-/// Повертає сегменти з часом від початку сигналу (секунди) і код мови.
+/// Завантажена модель Whisper: для запису наради модель вантажиться один раз і розпізнає частини по черзі.
 #[cfg(feature = "whisper")]
-pub fn transcribe(model: &std::path::Path, pcm: &[f32], lang: Option<&str>, prompt: &str,
-                  progress: &(dyn Fn(f32) + Sync), cancel: &AtomicBool) -> Result<(Vec<Segment>, String), String> {
-    use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters};
-    let ctx = WhisperContext::new_with_params(model, WhisperContextParameters::default())
-        .map_err(|e| format!("Whisper: {e}"))?;
-    let mut state = ctx.create_state().map_err(|e| format!("Whisper: {e}"))?;
-    let mut params = FullParams::new(SamplingStrategy::BeamSearch { beam_size: 5, patience: -1.0 });
-    let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 16) as i32;
-    params.set_n_threads(threads);
-    params.set_language(Some(lang.unwrap_or("auto")));
-    params.set_translate(false);
-    params.set_print_special(false);
-    params.set_print_progress(false);
-    params.set_print_realtime(false);
-    params.set_print_timestamps(false);
-    if !prompt.trim().is_empty() {
-        params.set_initial_prompt(prompt);
+pub struct Session {
+    ctx: whisper_rs::WhisperContext,
+}
+
+#[cfg(feature = "whisper")]
+impl Session {
+    pub fn load(model: &std::path::Path) -> Result<Self, String> {
+        let ctx = whisper_rs::WhisperContext::new_with_params(model, whisper_rs::WhisperContextParameters::default())
+            .map_err(|e| format!("Whisper: {e}"))?;
+        Ok(Self { ctx })
     }
-    // whisper.cpp викликає зворотні виклики зі свого потоку; передаємо прогрес і скасування через вказівники
-    let prog: &'static (dyn Fn(f32) + Sync) = unsafe { std::mem::transmute(progress) };
-    params.set_progress_callback_safe(move |p: i32| prog(p as f32 / 100.0));
-    let cancel_ptr = cancel as *const AtomicBool as usize;
-    params.set_abort_callback_safe(move || unsafe { (*(cancel_ptr as *const AtomicBool)).load(Ordering::Relaxed) });
-    state.full(params, pcm).map_err(|e| {
-        if cancel.load(Ordering::Relaxed) { crate::i18n::t("trn.cancelled").to_string() } else { format!("Whisper: {e}") }
-    })?;
-    let lang_id = state.full_lang_id_from_state();
-    let code = whisper_rs::get_lang_str(lang_id).unwrap_or("").to_string();
-    let mut segs = Vec::new();
-    for s in state.as_iter() {
-        let text = s.to_str_lossy().map(|t| t.trim().to_string()).unwrap_or_default();
-        if text.is_empty() || text.starts_with('[') && text.ends_with(']') {
-            continue; // [MUSIC], [BLANK_AUDIO] тощо
+
+    /// Розпізнає 16 кГц моно-сигнал. `lang`: код мови («uk», «en») або None для автовизначення.
+    /// Повертає сегменти з часом від початку сигналу (секунди) і код мови.
+    pub fn run(&self, pcm: &[f32], lang: Option<&str>, prompt: &str, fast: bool,
+               progress: &(dyn Fn(f32) + Sync), cancel: &AtomicBool) -> Result<(Vec<Segment>, String), String> {
+        use whisper_rs::{FullParams, SamplingStrategy};
+        let mut state = self.ctx.create_state().map_err(|e| format!("Whisper: {e}"))?;
+        // для живого запису жадібне декодування: удвічі-втричі швидше за пошук променем
+        let mut params = if fast {
+            FullParams::new(SamplingStrategy::Greedy { best_of: 1 })
+        } else {
+            FullParams::new(SamplingStrategy::BeamSearch { beam_size: 5, patience: -1.0 })
+        };
+        let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 16) as i32;
+        params.set_n_threads(threads);
+        params.set_language(Some(lang.unwrap_or("auto")));
+        params.set_translate(false);
+        params.set_no_context(fast);
+        params.set_print_special(false);
+        params.set_print_progress(false);
+        params.set_print_realtime(false);
+        params.set_print_timestamps(false);
+        if !prompt.trim().is_empty() {
+            params.set_initial_prompt(prompt);
         }
-        segs.push(Segment { start: s.start_timestamp() as f64 / 100.0, end: s.end_timestamp() as f64 / 100.0,
-                            speaker: String::new(), text });
+        // whisper.cpp викликає зворотні виклики зі свого потоку під час `full`; посилання живі до її завершення
+        let prog: &'static (dyn Fn(f32) + Sync) = unsafe { std::mem::transmute(progress) };
+        params.set_progress_callback_safe(move |p: i32| prog(p as f32 / 100.0));
+        let cancel_ptr = cancel as *const AtomicBool as usize;
+        params.set_abort_callback_safe(move || unsafe { (*(cancel_ptr as *const AtomicBool)).load(Ordering::Relaxed) });
+        state.full(params, pcm).map_err(|e| {
+            if cancel.load(Ordering::Relaxed) { crate::i18n::t("trn.cancelled").to_string() } else { format!("Whisper: {e}") }
+        })?;
+        let code = whisper_rs::get_lang_str(state.full_lang_id_from_state()).unwrap_or("").to_string();
+        let mut segs = Vec::new();
+        for s in state.as_iter() {
+            let text = s.to_str_lossy().map(|t| t.trim().to_string()).unwrap_or_default();
+            if text.is_empty() || text.starts_with('[') && text.ends_with(']') || text.starts_with('(') && text.ends_with(')') {
+                continue; // [MUSIC], [BLANK_AUDIO], (музика) тощо
+            }
+            segs.push(Segment { start: s.start_timestamp() as f64 / 100.0, end: s.end_timestamp() as f64 / 100.0,
+                                speaker: String::new(), text });
+        }
+        Ok((segs, code))
     }
-    Ok((segs, code))
 }
 
 #[cfg(not(feature = "whisper"))]
-pub fn transcribe(_: &std::path::Path, _: &[f32], _: Option<&str>, _: &str, _: &(dyn Fn(f32) + Sync), _: &AtomicBool)
-                  -> Result<(Vec<Segment>, String), String> {
-    Err(crate::i18n::t("whisper.unavailable").into())
+pub struct Session;
+
+#[cfg(not(feature = "whisper"))]
+impl Session {
+    pub fn load(_: &std::path::Path) -> Result<Self, String> {
+        Err(crate::i18n::t("whisper.unavailable").into())
+    }
+    pub fn run(&self, _: &[f32], _: Option<&str>, _: &str, _: bool, _: &(dyn Fn(f32) + Sync), _: &AtomicBool)
+               -> Result<(Vec<Segment>, String), String> {
+        Err(crate::i18n::t("whisper.unavailable").into())
+    }
+}
+
+/// Розпізнає увесь сигнал (завантажує модель на один раз).
+pub fn transcribe(model: &std::path::Path, pcm: &[f32], lang: Option<&str>, prompt: &str,
+                  progress: &(dyn Fn(f32) + Sync), cancel: &AtomicBool) -> Result<(Vec<Segment>, String), String> {
+    Session::load(model)?.run(pcm, lang, prompt, false, progress, cancel)
 }
 
 /// Зводить репліки двох каналів (співрозмовники й я) в один хронологічний транскрипт.

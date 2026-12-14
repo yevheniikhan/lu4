@@ -496,8 +496,9 @@ impl App {
             let tail = |q: &std::collections::VecDeque<state::Line>| -> Vec<state::Line> {
                 q.iter().skip(q.len().saturating_sub(TRANSCRIPT_TAIL)).cloned().collect()
             };
-            ([tail(&l.lines[0]), tail(&l.lines[1])], l.partial.clone(), l.running)
+            ([tail(&l.lines[0]), tail(&l.lines[1])], l.partial.clone(), l.running || (l.meeting_view && l.meeting_live))
         };
+        let meeting_view = self.sh.live.lock().unwrap().meeting_view;
         let e = self.sh.settings.lock().unwrap().effective();
         let rev = e.is_reverse();
         // шапка
@@ -552,8 +553,12 @@ impl App {
             let lang = if i == 0 { &e.source_lang } else { &e.target_lang };
             ui.scope_builder(egui::UiBuilder::new().max_rect(ph.shrink2(Vec2::new(14.0, 0.0))), |ui| {
                 ui.horizontal_centered(|ui| {
-                    ui.label(caps(if i == 0 { t("col.original") } else { t("col.translation") }, p));
-                    ui.label(RichText::new(lang.to_uppercase()).font(semibold(10.5)).color(p.dir(rev)));
+                    if meeting_view {
+                        ui.label(caps(if i == 0 { t("meet.others") } else { t("meet.me") }, p));
+                    } else {
+                        ui.label(caps(if i == 0 { t("col.original") } else { t("col.translation") }, p));
+                        ui.label(RichText::new(lang.to_uppercase()).font(semibold(10.5)).color(p.dir(rev)));
+                    }
                     if running && !partial[i].is_empty() {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.label(RichText::new(t("tr.live")).font(semibold(9.5)).color(p.err).extra_letter_spacing(0.8));

@@ -510,8 +510,37 @@ impl App {
         if self.trn_job.state.lock().unwrap().running {
             return;
         }
-        let Some(path) = self.sh.meeting_done.lock().unwrap().take() else { return };
+        let Some(done) = self.sh.meeting_done.lock().unwrap().take() else { return };
+        let path = done.path.clone();
         let mut s = self.sh.settings.lock().unwrap().clone();
+        let key = self.sh.secrets.get(crate::secrets::GEMINI_KEY);
+        // є живий транскрипт: одразу підсумок з нього (швидко), якщо не попросили перерозпізнати весь запис
+        if let Some(tr) = done.live.filter(|_| !s.meet_retranscribe) {
+            if key.trim().is_empty() {
+                self.sh.status(t("meet.live_saved_no_key").into(), crate::gemini::Level::Info);
+                return;
+            }
+            let mut spec = crate::transcribe::JobSpec {
+                source: crate::transcribe::Source::Text { title: tr.title.clone(), transcript: tr },
+                out_root: std::path::PathBuf::from(&s.output_dir),
+                folder: path.parent().map(|p| p.to_path_buf()),
+                proofread: s.trn_proofread,
+                search: s.trn_search,
+                summary_short: s.trn_summary_short,
+                summary_detailed: true,
+                summary_lang: s.trn_summary_lang.clone(),
+                text_model: s.trn_text_model.clone(),
+                thinking: s.trn_thinking.clone(),
+                pdf_engine: s.trn_pdf_engine.clone(),
+                context: s.trn_context.clone(),
+                meeting: true,
+                ..Default::default()
+            };
+            spec.keep_audio = true;
+            self.trn_job.start(spec, key);
+            self.sh.status(t("meet.transcribing").into(), crate::gemini::Level::Info);
+            return;
+        }
         s.trn_source = "file".into();
         s.trn_file = path.display().to_string();
         s.trn_translate = false;
@@ -525,7 +554,6 @@ impl App {
                 spec.smart = false;
                 spec.summary_detailed = true;
                 spec.keep_audio = true;
-                let key = self.sh.secrets.get(crate::secrets::GEMINI_KEY);
                 self.trn_job.start(spec, key);
                 self.sh.status(t("meet.transcribing").into(), crate::gemini::Level::Info);
             }
@@ -551,11 +579,27 @@ impl App {
             }
             let mics = self.inputs.clone();
             row(ui, p, t("meet.me"), |ui| Self::device_combo(ui, "meet-mic", &mut s.meet_mic, &mics, &[(crate::config::DEV_SAME, "meet.mic_same")]));
+            let lives = [("gemini", t("meet.live_gemini").to_string()), ("whisper", t("whisper.engine").to_string()), ("off", t("meet.live_off").to_string())];
+            row(ui, p, t("meet.live"), |ui| segmented(ui, p, &mut s.meet_live, &lives, None));
+            if s.meet_live == "whisper" && crate::whisper::installed().is_empty() {
+                hint(ui, p, t("whisper.none_installed"));
+            }
+            hint(ui, p, match s.meet_live.as_str() {
+                "gemini" => t("meet.live_gemini_hint"),
+                "whisper" => t("meet.live_whisper_hint"),
+                _ => t("meet.live_off_hint"),
+            });
             row(ui, p, "", |ui| ui.checkbox(&mut s.meet_auto, t("meet.auto")));
+            if s.meet_auto && s.meet_live != "off" {
+                row(ui, p, "", |ui| ui.checkbox(&mut s.meet_retranscribe, t("meet.retranscribe")));
+            }
         });
         ui.add_space(4.0);
         row(ui, p, "", |ui| {
-            if let Some((secs, (a, b))) = rec {
+            if self.sh.meeting_busy.load(Ordering::Relaxed) {
+                ui.label(RichText::new(t("meet.stopping")).font(ui_font(12.5)).color(p.text2));
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(300));
+            } else if let Some((secs, (a, b))) = rec {
                 if button(ui, p, Some(Icon::Stop), t("meet.stop"), 2, 0.0, 30.0).clicked() {
                     self.sh.toggle_meeting();
                 }

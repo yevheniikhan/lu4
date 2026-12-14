@@ -5,6 +5,16 @@ All notable changes to STRILA are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.6.1-beta] - 2026-12-14
+
+### Added
+- Live meeting transcription while recording: Gemini Transcribe Live (Live API, interim and final text, one
+  connection per channel, session resumption past the 10-minute limit, fallback to the previous model name) or
+  Whisper on phrases cut at pauses. Lines show in the transcript panes (Others / Me) and subtitles when translation
+  is not running, and always go to `live_transcript.txt` and `live_subtitles.srt` in the meeting folder.
+- After stopping, the summary is made from the live transcript at once; "recognise the whole recording again" keeps
+  the slower, more accurate pass.
+
 ## [0.6.0-beta] - 2026-12-14
 
 ### Added

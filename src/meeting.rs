@@ -19,11 +19,19 @@ struct Track {
     written: AtomicU64,
     level: Mutex<f32>,
     t0: Instant,
+    /// канал для живого розпізнавання: 0 співрозмовники, 1 я
+    ch: usize,
+    live: Option<Arc<dyn crate::livetx::Feeder>>,
 }
 
 impl Track {
+    #[cfg(test)]
     fn new(path: &Path, t0: Instant) -> Result<Arc<Self>, String> {
-        Ok(Arc::new(Self { wav: WavRecorder::create(path, RATE)?, written: AtomicU64::new(0), level: Mutex::new(-90.0), t0 }))
+        Self::with_live(path, t0, 0, None)
+    }
+
+    fn with_live(path: &Path, t0: Instant, ch: usize, live: Option<Arc<dyn crate::livetx::Feeder>>) -> Result<Arc<Self>, String> {
+        Ok(Arc::new(Self { wav: WavRecorder::create(path, RATE)?, written: AtomicU64::new(0), level: Mutex::new(-90.0), t0, ch, live }))
     }
 
     fn push(&self, c: &AudioChunk) {
@@ -38,6 +46,9 @@ impl Track {
         self.wav.write(&c.pcm);
         self.written.fetch_add(n, Ordering::Relaxed);
         *self.level.lock().unwrap() = c.level_db;
+        if let Some(l) = &self.live {
+            l.feed(self.ch, c);
+        }
     }
 
     fn sink(self: &Arc<Self>) -> ChunkSink {
@@ -71,6 +82,7 @@ pub struct Recorder {
     /// потоки захоплення живуть в окремому потоці (cpal::Stream не можна передавати між потоками)
     stop_tx: std::sync::mpsc::Sender<()>,
     worker: Option<std::thread::JoinHandle<()>>,
+    live: Option<Arc<dyn crate::livetx::Feeder>>,
 }
 
 /// Тека нової наради: <тека записів>/Meetings/РРРР-ММ-ДД_ГГ-ХХ.
@@ -86,12 +98,11 @@ pub fn new_folder(root: &Path) -> PathBuf {
 }
 
 impl Recorder {
-    pub fn start(s: &Settings) -> Result<Self, String> {
-        let folder = new_folder(Path::new(&s.output_dir));
+    /// `folder` і `t0` задає той, хто запускає й живе розпізнавання, щоб час реплік збігався з записом.
+    pub fn start(s: &Settings, folder: PathBuf, t0: Instant, live: Option<Arc<dyn crate::livetx::Feeder>>) -> Result<Self, String> {
         std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
-        let t0 = Instant::now();
-        let others = Track::new(&folder.join("others.wav"), t0)?;
-        let me = Track::new(&folder.join("me.wav"), t0)?;
+        let others = Track::with_live(&folder.join("others.wav"), t0, 0, live.clone())?;
+        let me = Track::with_live(&folder.join("me.wav"), t0, 1, live.clone())?;
         let (src, dev) = (s.meet_source.clone(), s.meet_device.clone());
         let mic = if s.meet_mic == DEV_SAME { s.input_device.clone() } else { s.meet_mic.clone() };
         let (so, sm) = (others.sink(), me.sink());
@@ -129,7 +140,7 @@ impl Recorder {
             }
         };
         log::info!("meeting: {} ← {others_name} + {mic_name}", folder.display());
-        Ok(Self { folder, started: t0, others_name, mic_name, others, me, stop_tx, worker: Some(worker) })
+        Ok(Self { folder, started: t0, others_name, mic_name, others, me, stop_tx, worker: Some(worker), live })
     }
 
     pub fn elapsed(&self) -> f64 {
@@ -148,6 +159,9 @@ impl Recorder {
             let _ = w.join();
         }
         std::thread::sleep(std::time::Duration::from_millis(150));
+        if let Some(l) = self.live.take() {
+            l.finish();
+        }
         // вирівнюємо довжини, щоб канали закінчувались разом
         let (a, b) = (self.others.written.load(Ordering::Relaxed), self.me.written.load(Ordering::Relaxed));
         let len = a.max(b);
@@ -273,7 +287,8 @@ mod pulse {
         s.meet_source = "device".into();
         s.meet_device = "pulse:strila_test.monitor".into();
         s.meet_mic = "pulse:strila_mic.monitor".into();
-        let r = super::Recorder::start(&s).unwrap();
+        let folder = super::new_folder(std::path::Path::new(&s.output_dir));
+        let r = super::Recorder::start(&s, folder, std::time::Instant::now(), None).unwrap();
         std::thread::sleep(std::time::Duration::from_secs(6));
         let lv = r.levels();
         let out = r.stop().unwrap();

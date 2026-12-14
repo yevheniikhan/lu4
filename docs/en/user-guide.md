@@ -1,6 +1,6 @@
 # STRILA: user guide
 
-Version 0.6.0 beta · [Українська версія](../uk/user-guide.md)
+Version 0.6.1 beta · [Українська версія](../uk/user-guide.md)
 
 ## Contents
 
@@ -486,10 +486,27 @@ left channel and your microphone to the right:
   device;
 - **Me**: a microphone, or the same one as for translation.
 
+**Live** sets whether text appears while recording:
+
+- **Gemini Transcribe Live**: interim text while someone speaks, final text after a pause. Each channel has its own
+  connection (the live model does not separate speakers), so the cost doubles. A connection lasts up to 10 min and is
+  renewed without losing text. Needs a Gemini key.
+- **Whisper (local)**: audio is cut into phrases at pauses and each phrase is recognised on this computer as soon as
+  it ends, so text appears a few seconds later. Nothing is sent. A fast model suits live use (large-v3-turbo-q5_0,
+  small).
+- **Off**: text only after stopping.
+
+When translation is not running, lines appear in the transcript panes (Others on the left, Me on the right) and in the
+on-screen subtitles. When translation is running, the panes stay with it and the meeting text goes to
+`live_transcript.txt` and `live_subtitles.srt`, which grow after every line.
+
 While recording, the button shows the time and the Transcription page shows both levels. After stopping, the tracks
 are combined into `meeting.ogg` (`meeting.wav` without ffmpeg) in `Documents\STRILA\Meetings\YYYY-MM-DD_HH-MM`.
 With **Make a transcript and summary right after stopping**, the same folder gets the transcript (TXT, Markdown, SRT,
-JSON) and a detailed summary with decisions, action items and open questions.
+JSON) and a detailed summary with decisions, action items and open questions. When the text was recognised live, the
+summary is made from it straight away, without recognising the file again. **After stopping, recognise the whole
+recording again** instead re-runs recognition on the file (Gemini Transcribe 1 with speakers, or Whisper with beam
+search): more accurate but slower.
 
 Recognition follows the Transcription page settings: Gemini or Whisper on this computer. With Whisper, lines are
 labelled "Others" and "Me" by channel. Without a Gemini key you get only the Whisper transcript, no summary. Meeting
