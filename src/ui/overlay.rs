@@ -254,6 +254,13 @@ fn overlay_frame(ctx: &egui::Context, shared: &Arc<Shared>, fonts: &[String]) {
             if ui.button(t("sub.wider")).clicked() { g.overlay_width = (g.overlay_width + 100.0).min(5000.0); }
             if ui.button(t("sub.narrower")).clicked() { g.overlay_width = (g.overlay_width - 100.0).max(300.0); }
             if ui.button(t("sub.toggle_source")).clicked() { g.overlay_show_source = !g.overlay_show_source; }
+            let mut mic = g.parallel_reverse;
+            if ui.checkbox(&mut mic, format!("{} · F7", t("tog.mic"))).clicked() {
+                drop(g);
+                shared.toggle_mic_reply();
+                ui.close_menu();
+                return;
+            }
             ui.menu_button(t("sub.style"), |ui| {
                 for p in crate::config::PRESETS {
                     let name = if crate::i18n::lang() == crate::i18n::Lang::En { p.name_en } else { p.name_uk };
@@ -389,6 +396,13 @@ fn panel_frame(ctx: &egui::Context, shared: &Arc<Shared>) {
                     ui.checkbox(&mut g.floating_show_cost, t("panel.cost_menu"));
                     ui.checkbox(&mut g.floating_show_elapsed, t("panel.time_menu"));
                     ui.separator();
+                    let mut mic = g.parallel_reverse;
+                    drop(g);
+                    if ui.checkbox(&mut mic, format!("{} · F7", t("tog.mic"))).clicked() {
+                        shared.toggle_mic_reply();
+                        ui.close_menu();
+                    }
+                    ui.separator();
                     if ui.button(t("panel.open_main")).clicked() {
                         ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Minimized(false));
                         ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Focus);
@@ -404,7 +418,11 @@ fn panel_frame(ctx: &egui::Context, shared: &Arc<Shared>) {
                 ui.add_space(4.0);
                 // напрямок: одна кнопка у кольорі напрямку
                 let rev = s.is_reverse();
-                let label = format!("{} → {}", e.source_lang.to_uppercase(), e.target_lang.to_uppercase());
+                let label = if s.parallel_reverse {
+                    format!("{} ⇄ {}", s.source_lang.to_uppercase(), s.target_lang.to_uppercase())
+                } else {
+                    format!("{} → {}", e.source_lang.to_uppercase(), e.target_lang.to_uppercase())
+                };
                 let (dr, dresp) = ui.allocate_exact_size(Vec2::new(84.0, 32.0), Sense::click());
                 let base = p.dir(rev);
                 let fill = if dresp.is_pointer_button_down_on() { base.gamma_multiply(0.8) } else if dresp.hovered() { base.gamma_multiply(1.12) } else { base };
@@ -412,6 +430,11 @@ fn panel_frame(ctx: &egui::Context, shared: &Arc<Shared>) {
                 ui.painter().text(dr.center(), Align2::CENTER_CENTER, label, semibold(13.0), Color32::WHITE);
                 if dresp.on_hover_text(format!("{} · F8", t("aud.reverse"))).clicked() {
                     shared.toggle_direction();
+                }
+                // «Моя відповідь»: говорити з перекладом у віртуальний мікрофон
+                let mic_tip = format!("{} · F7", t("tog.mic"));
+                if icon_button(ui, &p, Icon::Mic, 32.0, s.parallel_reverse, &mic_tip).clicked() {
+                    shared.toggle_mic_reply();
                 }
                 let item = |ui: &mut egui::Ui, icon: Option<Icon>, txt: String, col: Color32| {
                     ui.add_space(6.0);
