@@ -218,6 +218,27 @@ pub struct JobSpec {
     /// під озвучку класти фон без голосу (HT-Demucs) замість приглушеного оригіналу
     pub bg_separate: bool,
     pub profile: ProfileRef,
+    /// «gemini» (хмарне розпізнавання) або «whisper» (локальна модель)
+    pub engine: String,
+    pub whisper_model: String,
+    /// запис наради: лівий канал співрозмовники, правий я (мовців розділяють канали)
+    pub meeting: bool,
+    /// тека результатів замість Transcripts/<дата_назва> (наприклад, тека наради)
+    pub folder: Option<PathBuf>,
+}
+
+impl Default for JobSpec {
+    fn default() -> Self {
+        Self {
+            source: Source::Url(String::new()), out_root: PathBuf::new(), language_codes: vec![], diarization: false,
+            timestamps: true, smart: false, vocabulary: vec![], context: String::new(), proofread: false, search: false,
+            summary_short: false, summary_detailed: false, summary_lang: "uk".into(), text_model: String::new(),
+            thinking: String::new(), pdf_engine: String::new(), keep_audio: true, translate: false, dub: false,
+            target_lang: "uk".into(), review: false, dub_opts: Default::default(), bg_volume: 0.2, keep_original_track: true,
+            bg_separate: false, profile: ProfileRef::default(), engine: "gemini".into(),
+            whisper_model: crate::whisper::DEFAULT_MODEL.into(), meeting: false, folder: None,
+        }
+    }
 }
 
 /// Дані профілю перекладу для інструкцій і глосарія (напрямок стає відомим лише після розпізнавання).
@@ -319,6 +340,59 @@ impl Ctx<'_> {
     }
 }
 
+/// Розпізнавання локальною моделлю Whisper. Для запису наради канали розпізнаються окремо:
+/// лівий (співрозмовники) і правий (я), тож мовців розділено без діаризації.
+fn transcribe_local(spec: &JobSpec, ctx: &Ctx, input: &Path, title: &str, info: &MediaInfo, total: f64) -> Result<Transcript, String> {
+    use crate::i18n::{t, tf};
+    let model = crate::whisper::model_path(&spec.whisper_model);
+    if !model.is_file() {
+        return Err(tf("whisper.no_model", &[&spec.whisper_model]));
+    }
+    let lang: Option<String> = match spec.language_codes.as_slice() {
+        [one] => one.split('-').next().map(|s| s.to_string()),
+        _ => None,
+    };
+    let prompt = spec.vocabulary.iter().take(60).cloned().collect::<Vec<_>>().join(", ");
+    if spec.diarization && !spec.meeting {
+        ctx.note(t("whisper.no_diarization").into());
+    }
+    let stereo = spec.meeting && media::channels(input).unwrap_or(1) >= 2;
+    let passes: Vec<(Option<u32>, String)> = if stereo {
+        vec![(Some(0), t("meet.others").to_string()), (Some(1), t("meet.me").to_string())]
+    } else {
+        vec![(None, String::new())]
+    };
+    let n = passes.len();
+    let mut results = Vec::new();
+    let mut language = String::new();
+    for (i, (ch, label)) in passes.iter().enumerate() {
+        ctx.check()?;
+        let base = 0.15 + 0.55 * i as f32 / n as f32;
+        ctx.stage(tf("whisper.st_decode", &[&hms(total)]), base);
+        let pcm = media::to_pcm16k(input, *ch, ctx.cancel)?;
+        ctx.check()?;
+        let who = if label.is_empty() { String::new() } else { format!(" · {label}") };
+        ctx.stage(format!("{}{who}", tf("whisper.st_run", &[&spec.whisper_model])), base);
+        let prog = |p: f32| ctx.progress(base + 0.55 / n as f32 * p.clamp(0.0, 1.0));
+        let (segs, code) = crate::whisper::transcribe(&model, &pcm, lang.as_deref(), &prompt, &prog, ctx.cancel)?;
+        if language.is_empty() { language = code; }
+        results.push((label.clone(), segs));
+    }
+    let segments = if stereo {
+        let me = results.pop().map(|r| r.1).unwrap_or_default();
+        let others = results.pop().map(|r| r.1).unwrap_or_default();
+        crate::whisper::merge_channels(others, me, &t("meet.others"), &t("meet.me"))
+    } else {
+        results.pop().map(|r| r.1).unwrap_or_default()
+    };
+    ctx.note(tf("whisper.done", &[&segments.len(), &spec.whisper_model]));
+    Ok(Transcript {
+        title: title.to_string(),
+        source: if info.url.is_empty() { title.to_string() } else { info.url.clone() },
+        language, duration_s: total, timed: true, segments,
+    })
+}
+
 fn slug(s: &str) -> String {
     let mut o: String = s.chars().map(|c| if c.is_alphanumeric() { c } else { '_' }).collect();
     while o.contains("__") {
@@ -356,9 +430,23 @@ impl Job {
 
 fn run(spec: &JobSpec, key: &str, ctx: &Ctx) -> Result<(), String> {
     use crate::i18n::{t, tf};
+    let local = spec.engine == "whisper" && !matches!(spec.source, Source::Text { .. });
+    let mut spec_ai = spec.clone();
     if key.trim().is_empty() {
-        return Err(t("trn.no_key").into());
+        if !local {
+            return Err(t("trn.no_key").into());
+        }
+        // локальне розпізнавання працює без ключа; вичитка, переклад і підсумки потребують Gemini
+        if spec.proofread || spec.translate || spec.dub || spec.summary_short || spec.summary_detailed {
+            ctx.note(t("whisper.no_key_ai").into());
+        }
+        spec_ai.proofread = false;
+        spec_ai.translate = false;
+        spec_ai.dub = false;
+        spec_ai.summary_short = false;
+        spec_ai.summary_detailed = false;
     }
+    let spec = &spec_ai;
     let client = Client::new(key);
     // назва й тека
     let title = match &spec.source {
@@ -367,7 +455,7 @@ fn run(spec: &JobSpec, key: &str, ctx: &Ctx) -> Result<(), String> {
         Source::Text { title, .. } => title.clone(),
     };
     let stamp = chrono::Local::now().format("%Y-%m-%d_%H-%M");
-    let folder = spec.out_root.join("Transcripts").join(format!("{stamp}_{}", slug(&title)));
+    let folder = spec.folder.clone().unwrap_or_else(|| spec.out_root.join("Transcripts").join(format!("{stamp}_{}", slug(&title))));
     std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
     ctx.st.lock().unwrap().folder = Some(folder.clone());
     let tmp = folder.join("_work");
@@ -393,6 +481,12 @@ fn run(spec: &JobSpec, key: &str, ctx: &Ctx) -> Result<(), String> {
         ctx.check()?;
         let title = if info.title.is_empty() { title.clone() } else { info.title.clone() };
         let total = media::duration(&input).unwrap_or(info.duration_s);
+        if local {
+            let tr = transcribe_local(spec, ctx, &input, &title, &info, total)?;
+            media_input = Some(input.clone());
+            ctx.files(tr.save(&folder, ""));
+            tr
+        } else {
         // 2. конвертування й нарізка: з розподілом на мовців по 15 хв (обмеження моделі), інакше по 30 хв
         let seg_s: u32 = if spec.diarization { 900 } else { 1800 };
         ctx.stage(tf("trn.st_convert", &[&hms(total)]), 0.15);
@@ -448,6 +542,7 @@ fn run(spec: &JobSpec, key: &str, ctx: &Ctx) -> Result<(), String> {
         }
         // контекст з метаданих для вичитки
         tr
+        }
     };
     if transcript.title.is_empty() {
         transcript.title = title.clone();

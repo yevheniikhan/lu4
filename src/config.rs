@@ -118,6 +118,16 @@ pub struct Settings {
     pub trn_max_speed: f32,
     pub trn_bg_volume: f32,
     pub trn_bg_separate: bool,
+    /// розпізнавання: «gemini» або «whisper» (локально)
+    pub trn_engine: String,
+    pub trn_whisper_model: String,
+    // запис нарад без перекладу
+    /// звідки брати співрозмовників: «system» (звук ПК, крім STRILA), «loopback» або «device»
+    pub meet_source: String,
+    pub meet_device: String,
+    pub meet_mic: String,
+    /// після зупинки одразу транскрибувати й підсумувати
+    pub meet_auto: bool,
     pub trn_keep_original: bool,
     // трансляція субтитрів через MQTT
     pub mqtt_enabled: bool,
@@ -302,6 +312,12 @@ impl Default for Settings {
             trn_max_speed: 1.3,
             trn_bg_volume: 0.12,
             trn_bg_separate: true,
+            trn_engine: "gemini".into(),
+            trn_whisper_model: crate::whisper::DEFAULT_MODEL.into(),
+            meet_source: if cfg!(windows) { "system".into() } else { "loopback".into() },
+            meet_device: DEV_DEFAULT.into(),
+            meet_mic: DEV_DEFAULT.into(),
+            meet_auto: true,
             trn_keep_original: true,
             mqtt_enabled: false,
             mqtt_host: String::new(),
@@ -497,6 +513,15 @@ impl Settings {
         self.pass_bg = self.pass_bg.clamp(0.0, 1.5);
         if !["off", "speech", "always"].contains(&self.sys_duck_mode.as_str()) {
             self.sys_duck_mode = "speech".into();
+        }
+        if !["gemini", "whisper"].contains(&self.trn_engine.as_str()) {
+            self.trn_engine = "gemini".into();
+        }
+        if self.trn_whisper_model.trim().is_empty() {
+            self.trn_whisper_model = crate::whisper::DEFAULT_MODEL.into();
+        }
+        if !["system", "loopback", "device"].contains(&self.meet_source.as_str()) {
+            self.meet_source = "loopback".into();
         }
         if !["after", "at"].contains(&self.timer_stop_mode.as_str()) {
             self.timer_stop_mode = "after".into();

@@ -61,6 +61,51 @@ pub fn duration(path: &Path) -> Result<f64, String> {
     })
 }
 
+/// Кількість аудіоканалів першої звукової доріжки.
+pub fn channels(path: &Path) -> Result<u32, String> {
+    let probe = need(Tool::Ffprobe)?;
+    let out = tools::command(&probe)
+        .args(["-v", "error", "-select_streams", "a:0", "-show_entries", "stream=channels", "-of", "default=nw=1:nk=1"])
+        .arg(path)
+        .output()
+        .map_err(|e| e.to_string())?;
+    String::from_utf8_lossy(&out.stdout).trim().parse::<u32>().map_err(|_| "ffprobe: no audio stream".to_string())
+}
+
+/// Декодує звук у 16 кГц моно f32 для Whisper. `channel`: взяти один канал (0 лівий, 1 правий) замість суміші.
+pub fn to_pcm16k(input: &Path, channel: Option<u32>, cancel: &AtomicBool) -> Result<Vec<f32>, String> {
+    use std::io::Read;
+    let ffmpeg = need(Tool::Ffmpeg)?;
+    let mut cmd = tools::command(&ffmpeg);
+    cmd.args(["-hide_banner", "-nostdin", "-loglevel", "error", "-i"]).arg(input)
+        .args(["-vn", "-sn", "-dn", "-map", "0:a:0"]);
+    if let Some(c) = channel {
+        cmd.args(["-af", &format!("pan=mono|c0=c{c}")]);
+    }
+    cmd.args(["-ac", "1", "-ar", "16000", "-f", "f32le", "pipe:1"]).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|e| format!("ffmpeg: {e}"))?;
+    let mut stdout = child.stdout.take().unwrap();
+    let mut bytes = Vec::new();
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            let _ = child.kill();
+            return Err("cancelled".into());
+        }
+        let n = stdout.read(&mut buf).map_err(|e| e.to_string())?;
+        if n == 0 {
+            break;
+        }
+        bytes.extend_from_slice(&buf[..n]);
+    }
+    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        return Err(format!("ffmpeg: {}", err.lines().last().unwrap_or("conversion failed")));
+    }
+    Ok(bytes.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect())
+}
+
 /// Конвертує файл у мовленнєвий Opus. `segment_s` > 0 ріже на частини такої тривалості.
 /// Повертає шляхи частин по порядку.
 pub fn to_speech(input: &Path, out_dir: &Path, segment_s: u32, total_s: f64, cancel: &AtomicBool, progress: Progress)

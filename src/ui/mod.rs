@@ -55,6 +55,12 @@ pub struct App {
     tool_busy: Arc<std::sync::atomic::AtomicBool>,
     /// ffmpeg, yt-dlp і розмір моделі HT-Demucs (кешується до наступної дії з компонентами)
     tool_versions: Option<(Option<String>, Option<String>, u64)>,
+    /// перелік моделей Whisper з Hugging Face (None, поки не перевіряли)
+    wh_catalog: Arc<std::sync::Mutex<Option<Result<Vec<crate::whisper::Model>, String>>>>,
+    /// скасування довгого завантаження (модель, встановлювач)
+    dl_cancel: Arc<std::sync::atomic::AtomicBool>,
+    purge_confirm: bool,
+    upd: Arc<std::sync::Mutex<Option<Result<Option<crate::update::Release>, String>>>>,
     gloss_from_text: bool,
     mqtt_password: String,
     gloss_result: Arc<std::sync::Mutex<Option<String>>>,
@@ -108,6 +114,7 @@ impl App {
             sh, fonts, insp: if need_setup { Some(Page::Connection) } else { None },
             gemini_key, vertex_key, show_key: false, inputs: vec![], outputs: vec![], applied_theme: None, instr_cache: None, instr_preview: false, instr_preview_rev: false,
             trn_job: Default::default(), tool_msg: Default::default(), tool_busy: Default::default(), tool_versions: None,
+            wh_catalog: Default::default(), dl_cancel: Default::default(), purge_confirm: false, upd: Default::default(),
             gloss_from_text: false, gloss_result: Default::default(), duck_test: Default::default(),
             mqtt_password,
         };
@@ -259,6 +266,10 @@ impl App {
         let (f7, f8, f9, f10, f11, ctrl_l, ctrl_s) = ctx.input(|i| (i.key_pressed(egui::Key::F7), i.key_pressed(egui::Key::F8), i.key_pressed(egui::Key::F9),
             i.key_pressed(egui::Key::F10), i.key_pressed(egui::Key::F11), i.modifiers.command && i.key_pressed(egui::Key::L),
             i.modifiers.command && i.key_pressed(egui::Key::S)));
+        if ctx.input(|i| i.modifiers.command && i.modifiers.shift && i.key_pressed(egui::Key::R)) {
+            self.save();
+            self.sh.toggle_meeting();
+        }
         if f7 { self.sh.toggle_mic_reply(); }
         if f8 { self.sh.toggle_direction(); }
         if f9 { self.save(); self.sh.toggle_run(); }
@@ -358,6 +369,19 @@ impl App {
                 ui.set_min_width(380.0);
                 self.mixer(ui, p);
             });
+            // запис наради без перекладу
+            let meet = self.sh.meeting_info();
+            let mlabel = match meet {
+                Some((secs, _)) => format!("● {}", fmt_hms(secs)),
+                None => lbl(t("tog.meeting")).to_string(),
+            };
+            if toggle(ui, p, Icon::Document, &mlabel, meet.is_some(), &tip(t("tog.meeting"), &format!("{} · Ctrl+Shift+R", t("meet.tip")))).clicked() {
+                self.save();
+                self.sh.toggle_meeting();
+            }
+            if meet.is_some() {
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+            }
             ui.add_space(12.0);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 10.0;
@@ -1491,6 +1515,7 @@ impl eframe::App for App {
         let p = Pal::new(dark);
         self.apply_theme(ctx, &p);
         self.hotkeys(ctx);
+        self.poll_meeting();
         egui::TopBottomPanel::top("toolbar").exact_height(54.0)
             .frame(egui::Frame::new().fill(p.panel).inner_margin(Margin::symmetric(12, 0)))
             .show(ctx, |ui| self.toolbar(ui, &p));

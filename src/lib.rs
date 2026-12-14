@@ -7,6 +7,7 @@ pub mod gemini;
 pub mod genai;
 pub mod i18n;
 pub mod logging;
+pub mod meeting;
 pub mod media;
 pub mod mqtt;
 pub mod net;
@@ -18,7 +19,9 @@ pub mod secrets;
 pub mod tools;
 pub mod transcribe;
 pub mod transcript;
+pub mod update;
 pub mod voicefx;
+pub mod whisper;
 pub mod winmix;
 #[cfg(feature = "gui")]
 pub mod ui;

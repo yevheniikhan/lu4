@@ -99,6 +99,10 @@ pub struct Shared {
     pub ctrl: Controller,
     /// паралельна зворотна сесія (обидва напрямки одночасно)
     pub ctrl_rev: Controller,
+    /// запис наради без перекладу
+    pub meeting: Mutex<Option<crate::meeting::Recorder>>,
+    /// записаний файл наради, який сторінка транскрипції має взяти в роботу
+    pub meeting_done: Mutex<Option<std::path::PathBuf>>,
     pub dialogue: Arc<Mutex<DialogueStore>>,
     pub secrets: Arc<Secrets>,
     pub restart_pending: AtomicBool,
@@ -124,6 +128,8 @@ impl Shared {
             settings: Mutex::new(s),
             live: Mutex::new(Live::default()),
             ctrl, ctrl_rev,
+            meeting: Mutex::new(None),
+            meeting_done: Mutex::new(None),
             dialogue: Arc::new(Mutex::new(DialogueStore::new(root))),
             secrets: Arc::new(Secrets::new()),
             restart_pending: AtomicBool::new(false),
@@ -218,6 +224,42 @@ impl Shared {
         self.ctrl.rev_mic.store(true, Ordering::Relaxed);
         self.ctrl_rev.start_linked(r, self.dialogue.clone(), self.secrets.clone(), None);
         self.repaint_all();
+    }
+
+    /// Запис наради (Ctrl+R): старт або зупинка; після зупинки файл передається на транскрипцію.
+    pub fn toggle_meeting(&self) {
+        let rec = self.meeting.lock().unwrap().take();
+        match rec {
+            Some(r) => {
+                self.status(t("meet.stopping").into(), Level::Info);
+                match r.stop() {
+                    Ok(path) => {
+                        let auto = self.settings.lock().unwrap().meet_auto;
+                        self.status(tf("meet.saved", &[&path.display()]), Level::Ok);
+                        if auto {
+                            *self.meeting_done.lock().unwrap() = Some(path);
+                        }
+                    }
+                    Err(e) => self.status(tf("meet.failed", &[&e]), Level::Error),
+                }
+            }
+            None => {
+                let s = self.settings.lock().unwrap().clone();
+                match crate::meeting::Recorder::start(&s) {
+                    Ok(r) => {
+                        self.status(tf("meet.started", &[&r.others_name, &r.mic_name]), Level::Ok);
+                        *self.meeting.lock().unwrap() = Some(r);
+                    }
+                    Err(e) => self.status(tf("meet.failed", &[&e]), Level::Error),
+                }
+            }
+        }
+        self.repaint_all();
+    }
+
+    /// Стан запису наради для інтерфейсу: тривалість (с) і рівні.
+    pub fn meeting_info(&self) -> Option<(f64, (f32, f32))> {
+        self.meeting.lock().unwrap().as_ref().map(|r| (r.elapsed(), r.levels()))
     }
 
     /// «Моя відповідь» (F7): паралельний переклад мого мікрофона в протилежний бік.

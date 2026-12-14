@@ -1,6 +1,6 @@
 [package]
 name = "strila"
-version = "0.5.1-beta"
+version = "0.6.0-beta"
 edition = "2021"
 description = "STRILA (Smart Translation): live EN<->UK speech translation with Gemini Live Translate"
 repository = "https://github.com/yevheniikhan/strila"
@@ -22,11 +22,13 @@ name = "strila-node"
 path = "src/bin/strila-node.rs"
 
 [features]
-default = ["gui", "voice-removal"]
+default = ["gui", "voice-removal", "whisper"]
 # прибирання голосу оригіналу наживо (DeepFilterNet 3, модель вбудована в exe)
 voice-removal = ["dep:deep_filter", "dep:ndarray"]
 # фон без голосу для озвучки записів (HT-Demucs через ONNX Runtime; готові бінарники є лише для MSVC, тому вмикається в CI)
 stems = ["dep:stem-splitter-core"]
+# локальне розпізнавання Whisper (whisper.cpp, потрібні cmake і компілятор C++)
+whisper = ["dep:whisper-rs"]
 # вікна (egui/eframe) і системні діалоги; strila-node збирається без них: --no-default-features
 gui = ["dep:eframe", "dep:rfd"]
 
@@ -35,6 +37,7 @@ eframe = { version = "=0.31.1", optional = true, default-features = false, featu
 egui = "=0.31.1"
 deep_filter = { git = "https://github.com/Rikorose/DeepFilterNet", tag = "v0.5.6", default-features = false, features = ["tract", "default-model"], optional = true }
 ndarray = { version = "0.15", optional = true }
+whisper-rs = { version = "=0.16.0", optional = true }
 stem-splitter-core = { version = "=1.2.0", optional = true, default-features = false }
 cpal = "=0.15.3"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "net"] }

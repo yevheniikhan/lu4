@@ -1,6 +1,6 @@
 # STRILA: user guide
 
-Version 0.5.1 beta · [Українська версія](../uk/user-guide.md)
+Version 0.6.0 beta · [Українська версія](../uk/user-guide.md)
 
 ## Contents
 
@@ -94,6 +94,7 @@ together with keys stored in Windows Credential Manager.
 | **Voice** | turns the translated voice on or off (F11); text and subtitles keep working. |
 | **Subtitles** | shows or hides the subtitle window (Ctrl+L). |
 | **Panel** | shows or hides the floating panel. |
+| **Meeting** | records a meeting without translation (Ctrl+Shift+R), see section 12a. |
 | **INPUT / OUTPUT** | level meters for incoming audio and the translated voice (green, amber, red, as in audio software). |
 | **SESSION** | duration of the current run. |
 | **NEXT ROTATION** | time until the planned connection swap; amber once STRILA is looking for a pause to swap. |
@@ -475,6 +476,25 @@ A `dialogue.jsonl` line:
 
 `kind` is `original`, `translation` or `event`; `start` and `end` are Unix time in seconds.
 
+## 12a. Recording a meeting without translation
+
+The **Meeting** toolbar button (Ctrl+Shift+R), or **Meeting recording** on the **Transcription** page, records the
+conversation without translating anything or sending anything anywhere while recording. The other side goes to the
+left channel and your microphone to the right:
+
+- **Others**: "PC sound except STRILA" (Windows 10 2004 and later), the loopback of a chosen output, or an input
+  device;
+- **Me**: a microphone, or the same one as for translation.
+
+While recording, the button shows the time and the Transcription page shows both levels. After stopping, the tracks
+are combined into `meeting.ogg` (`meeting.wav` without ffmpeg) in `Documents\STRILA\Meetings\YYYY-MM-DD_HH-MM`.
+With **Make a transcript and summary right after stopping**, the same folder gets the transcript (TXT, Markdown, SRT,
+JSON) and a detailed summary with decisions, action items and open questions.
+
+Recognition follows the Transcription page settings: Gemini or Whisper on this computer. With Whisper, lines are
+labelled "Others" and "Me" by channel. Without a Gemini key you get only the Whisper transcript, no summary. Meeting
+recording is independent of translation; both can run at once. Tell participants the meeting is being recorded.
+
 ## 13. Log and diagnostic report
 
 **Log** shows technical events: connections, rotations, server errors.
@@ -511,8 +531,27 @@ If the problem persists, click **Log → Report for Claude** and send the report
 | Logs and reports | `%APPDATA%\STRILA\logs\` (`app.log`, up to 5 files of 5 MB) |
 | Keys | Windows Credential Manager, service `STRILA` (fallback `%APPDATA%\STRILA\secrets.json`) |
 | Dialogues | `Documents\STRILA\` (configurable) |
+| Meeting recordings with transcripts and summaries | `Documents\STRILA\Meetings\` |
+| ffmpeg, yt-dlp | `%LOCALAPPDATA%\STRILA\tools\` |
+| Whisper models | `%LOCALAPPDATA%\STRILA\models\whisper\` |
+| HT-Demucs model | `%LOCALAPPDATA%\StemSplitter\stem-splitter-core\cache\models\` |
 
 To reset everything, close STRILA and delete `%APPDATA%\STRILA`.
+
+### Updates and removal
+
+On the **Transcription** page, **Updates and removal** has **Check for STRILA updates**, which looks at the GitHub
+releases page. When a newer version exists, **Download and install** downloads the installer, verifies its SHA-256,
+runs the update over the current version and closes STRILA; the program opens again afterwards with its settings.
+STRILA never checks for updates on its own.
+
+Components are updated separately: ffmpeg, yt-dlp and HT-Demucs under **Components** (with **Update all**), Whisper
+models under **Whisper models** (**Check for new models** shows new and changed models).
+
+**Remove everything downloaded** deletes ffmpeg, yt-dlp, the Whisper and HT-Demucs models, and keeps settings, keys,
+recordings and transcripts. To remove the program, open Windows Settings → Apps → STRILA. The uninstaller asks whether
+to remove settings, components and models too. It never touches recordings, transcripts or dialogues in Documents,
+and API keys stay in Windows Credential Manager (service `STRILA`), where you can delete them by hand.
 
 The key can also come from the `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) environment variable when the field is empty.
 

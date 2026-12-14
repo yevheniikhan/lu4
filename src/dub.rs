@@ -159,7 +159,7 @@ Keep each translation speakable within roughly that time: prefer concise natural
     Ok((out, used))
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct DubOpts {
     pub tts_model: String,
     pub voice: String,

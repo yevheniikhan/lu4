@@ -1,5 +1,6 @@
 //! Сторінка «Транскрипція»: файл, посилання або діалог → текст → вичитка → підсумки.
 
+use super::overlay::fmt_hms;
 use super::widgets::*;
 use super::App;
 use crate::config::Settings;
@@ -24,12 +25,15 @@ impl App {
         if running {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(300));
         }
+        self.trn_meeting(ui, p, &mut s, running);
         ui.add_enabled_ui(!running, |ui| {
             self.trn_source(ui, p, &mut s);
             self.trn_options(ui, p, &mut s);
             self.trn_dub(ui, p, &mut s);
             self.trn_glossary(ui, p, &mut s);
             self.trn_tools(ui, p);
+            self.trn_whisper(ui, p, &mut s);
+            self.trn_maintenance(ui, p);
         });
         *self.sh.settings.lock().unwrap() = s.clone();
         self.trn_run(ui, p, &s, running);
@@ -67,13 +71,38 @@ impl App {
     fn trn_options(&mut self, ui: &mut egui::Ui, p: &Pal, s: &mut Settings) {
         if s.trn_source != "dialogue" && section_header(ui, p, "trn-asr", t("trn.h_asr"), true) {
             ui.add_space(6.0);
+            let engines = [("gemini", "Gemini".to_string()), ("whisper", t("whisper.engine").to_string())];
+            row(ui, p, t("whisper.engine_lbl"), |ui| segmented(ui, p, &mut s.trn_engine, &engines, None));
+            if s.trn_engine == "whisper" {
+                let inst = crate::whisper::installed();
+                if inst.is_empty() {
+                    hint(ui, p, t("whisper.none_installed"));
+                } else {
+                    if !inst.iter().any(|m| m.name == s.trn_whisper_model) {
+                        s.trn_whisper_model = inst[0].name.clone();
+                    }
+                    row(ui, p, t("whisper.model"), |ui| {
+                        egui::ComboBox::from_id_salt("wh-model").selected_text(s.trn_whisper_model.clone()).show_ui(ui, |ui| {
+                            for m in &inst {
+                                ui.selectable_value(&mut s.trn_whisper_model, m.name.clone(),
+                                                    format!("{}  ({:.0} MB)", m.name, m.size as f64 / 1e6));
+                            }
+                        });
+                    });
+                }
+                hint(ui, p, if crate::whisper::AVAILABLE { t("whisper.engine_hint") } else { t("whisper.unavailable") });
+            }
             let langs = [("auto", t("trn.lang_auto").to_string()), ("uk", "UK".to_string()), ("en", "EN".to_string()), ("uk,en", "UK + EN".to_string())];
             row(ui, p, t("trn.lang"), |ui| segmented(ui, p, &mut s.trn_language, &langs, None));
-            row(ui, p, "", |ui| ui.checkbox(&mut s.trn_timestamps, t("trn.timestamps")));
-            row(ui, p, "", |ui| ui.checkbox(&mut s.trn_diarization, t("trn.diarization")));
-            row(ui, p, "", |ui| ui.add_enabled(!s.trn_timestamps && !s.trn_diarization, egui::Checkbox::new(&mut s.trn_smart, t("trn.smart"))));
+            if s.trn_engine != "whisper" {
+                row(ui, p, "", |ui| ui.checkbox(&mut s.trn_timestamps, t("trn.timestamps")));
+                row(ui, p, "", |ui| ui.checkbox(&mut s.trn_diarization, t("trn.diarization")));
+                row(ui, p, "", |ui| ui.add_enabled(!s.trn_timestamps && !s.trn_diarization, egui::Checkbox::new(&mut s.trn_smart, t("trn.smart"))));
+            }
             row(ui, p, "", |ui| ui.checkbox(&mut s.trn_use_glossary, t("trn.use_glossary")));
-            hint(ui, p, t("trn.asr_hint"));
+            if s.trn_engine != "whisper" {
+                hint(ui, p, t("trn.asr_hint"));
+            }
             ui.add_space(8.0);
         }
         if section_header(ui, p, "trn-ai", t("trn.h_ai"), true) {
@@ -414,6 +443,10 @@ impl App {
                 glossary_text: g.glossary_text.clone(),
                 glossary_file: g.glossary_file.clone(),
             },
+            engine: s.trn_engine.clone(),
+            whisper_model: s.trn_whisper_model.clone(),
+            meeting: false,
+            folder: None,
         })
     }
 
@@ -467,5 +500,249 @@ impl App {
                 ui.add(egui::TextEdit::multiline(&mut txt).font(ui_font(12.0)).interactive(false).desired_width(ui.available_width()));
             });
         }
+    }
+}
+
+// ================================================================ наради, Whisper, оновлення
+impl App {
+    /// Після зупинки запису наради: одразу транскрибувати й підсумувати (якщо зараз ніщо інше не виконується).
+    pub(super) fn poll_meeting(&mut self) {
+        if self.trn_job.state.lock().unwrap().running {
+            return;
+        }
+        let Some(path) = self.sh.meeting_done.lock().unwrap().take() else { return };
+        let mut s = self.sh.settings.lock().unwrap().clone();
+        s.trn_source = "file".into();
+        s.trn_file = path.display().to_string();
+        s.trn_translate = false;
+        s.trn_dub = false;
+        match self.trn_spec(&s) {
+            Ok(mut spec) => {
+                spec.meeting = true;
+                spec.folder = path.parent().map(|p| p.to_path_buf());
+                spec.timestamps = true;
+                spec.diarization = s.trn_engine == "gemini";
+                spec.smart = false;
+                spec.summary_detailed = true;
+                spec.keep_audio = true;
+                let key = self.sh.secrets.get(crate::secrets::GEMINI_KEY);
+                self.trn_job.start(spec, key);
+                self.sh.status(t("meet.transcribing").into(), crate::gemini::Level::Info);
+            }
+            Err(e) => self.sh.status(tf("meet.failed", &[&e]), crate::gemini::Level::Warn),
+        }
+    }
+
+    fn trn_meeting(&mut self, ui: &mut egui::Ui, p: &Pal, s: &mut Settings, job_running: bool) {
+        if !section_header(ui, p, "trn-meet", t("meet.h"), true) {
+            return;
+        }
+        ui.add_space(6.0);
+        let rec = self.sh.meeting_info();
+        ui.add_enabled_ui(rec.is_none(), |ui| {
+            let mut srcs = vec![("loopback", t("aud.k_loopback").to_string()), ("device", t("meet.src_device").to_string())];
+            if cfg!(windows) {
+                srcs.insert(0, ("system", t("aud.k_system").to_string()));
+            }
+            row(ui, p, t("meet.others"), |ui| segmented(ui, p, &mut s.meet_source, &srcs, None));
+            if s.meet_source != "system" {
+                let devs = if s.meet_source == "loopback" { self.outputs.clone() } else { self.inputs.clone() };
+                row(ui, p, t("meet.device"), |ui| Self::device_combo(ui, "meet-dev", &mut s.meet_device, &devs, &[]));
+            }
+            let mics = self.inputs.clone();
+            row(ui, p, t("meet.me"), |ui| Self::device_combo(ui, "meet-mic", &mut s.meet_mic, &mics, &[(crate::config::DEV_SAME, "meet.mic_same")]));
+            row(ui, p, "", |ui| ui.checkbox(&mut s.meet_auto, t("meet.auto")));
+        });
+        ui.add_space(4.0);
+        row(ui, p, "", |ui| {
+            if let Some((secs, (a, b))) = rec {
+                if button(ui, p, Some(Icon::Stop), t("meet.stop"), 2, 0.0, 30.0).clicked() {
+                    self.sh.toggle_meeting();
+                }
+                ui.label(RichText::new(format!("● {}", fmt_hms(secs))).font(mono(13.0)).color(p.err));
+                meter_pair(ui, p, [t("meet.others_short"), t("meet.me_short")], [a, b], 170.0);
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+            } else if button(ui, p, Some(Icon::Mic), t("meet.start"), 1, 0.0, 30.0).clicked() {
+                *self.sh.settings.lock().unwrap() = s.clone();
+                self.sh.toggle_meeting();
+            }
+        });
+        if job_running && self.sh.meeting_done.lock().unwrap().is_some() {
+            hint(ui, p, t("meet.queued"));
+        }
+        hint(ui, p, t("meet.hint"));
+        ui.add_space(8.0);
+    }
+
+    fn trn_whisper(&mut self, ui: &mut egui::Ui, p: &Pal, s: &mut Settings) {
+        if !section_header(ui, p, "trn-whisper", t("whisper.h"), s.trn_engine == "whisper") {
+            return;
+        }
+        ui.add_space(6.0);
+        if !crate::whisper::AVAILABLE {
+            hint(ui, p, t("whisper.unavailable"));
+            ui.add_space(8.0);
+            return;
+        }
+        let busy = self.tool_busy.load(Ordering::Relaxed);
+        let installed = crate::whisper::installed();
+        let cat = self.wh_catalog.lock().unwrap().clone();
+        let remote: Vec<crate::whisper::Model> = match &cat {
+            Some(Ok(v)) => v.clone(),
+            _ => crate::whisper::fallback_catalog(),
+        };
+        if let Some(Err(e)) = &cat {
+            hint(ui, p, &tf("whisper.catalog_failed", &[e]));
+        }
+        // встановлені, яких уже немає в переліку, теж показуємо (щоб їх можна було видалити)
+        let mut names: Vec<String> = remote.iter().map(|m| m.name.clone()).collect();
+        for l in &installed {
+            if !names.contains(&l.name) { names.push(l.name.clone()); }
+        }
+        for name in names {
+            let r = remote.iter().find(|m| m.name == name).cloned();
+            let l = installed.iter().find(|m| m.name == name).cloned();
+            let size = l.as_ref().map(|x| x.size).or(r.as_ref().map(|x| x.size)).unwrap_or(0);
+            let upd = matches!((&l, &r), (Some(l), Some(r)) if crate::whisper::has_update(l, r));
+            let status = match (&l, upd) {
+                (Some(_), true) => t("whisper.st_update"),
+                (Some(_), false) => t("whisper.st_installed"),
+                (None, _) => t("whisper.st_available"),
+            };
+            let rec = if name == crate::whisper::DEFAULT_MODEL { format!(" · {}", t("whisper.recommended")) } else { String::new() };
+            row(ui, p, &name, |ui| {
+                ui.label(RichText::new(format!("{:.0} MB · {status}{rec}", size as f64 / 1e6)).font(mono(11.0))
+                    .color(if l.is_some() { p.text2 } else { p.text3 }));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.add_enabled_ui(!busy, |ui| {
+                        if l.is_some() && button(ui, p, Some(Icon::Close), t("comp.delete"), 0, 0.0, 24.0).clicked() {
+                            let n = name.clone();
+                            self.tool_task(move |_| crate::whisper::delete(&n).map(|_| tf("whisper.deleted", &[&n])));
+                        }
+                        if let Some(m) = r.clone().filter(|_| l.is_none() || upd) {
+                            let lbl = if upd { t("comp.update") } else { t("comp.download") };
+                            if button(ui, p, Some(Icon::Refresh), lbl, 0, 0.0, 24.0).clicked() {
+                                let cancel = self.dl_cancel.clone();
+                                cancel.store(false, Ordering::Relaxed);
+                                s.trn_whisper_model = m.name.clone();
+                                self.tool_task(move |cb| crate::whisper::download(&m, cb, &cancel).map(|_| tf("whisper.downloaded", &[&m.name])));
+                            }
+                        }
+                    });
+                });
+            });
+        }
+        ui.add_space(4.0);
+        row(ui, p, "", |ui| {
+            ui.add_enabled_ui(!busy, |ui| {
+                if button(ui, p, Some(Icon::Refresh), t("whisper.check"), 0, 0.0, 26.0).clicked() {
+                    let cat = self.wh_catalog.clone();
+                    self.tool_task(move |_| {
+                        let r = crate::whisper::catalog();
+                        let msg = match &r {
+                            Ok(v) => tf("whisper.catalog_ok", &[&v.len()]),
+                            Err(e) => e.clone(),
+                        };
+                        *cat.lock().unwrap() = Some(r);
+                        Ok(msg)
+                    });
+                }
+                if button(ui, p, Some(Icon::Folder), t("whisper.folder"), 0, 0.0, 26.0).clicked() {
+                    let d = crate::whisper::models_dir();
+                    let _ = std::fs::create_dir_all(&d);
+                    let _ = open::that(d);
+                }
+            });
+            if busy && button(ui, p, Some(Icon::Stop), t("trn.cancel"), 0, 0.0, 26.0).clicked() {
+                self.dl_cancel.store(true, Ordering::Relaxed);
+            }
+        });
+        let msg = self.tool_msg.lock().unwrap().clone();
+        if !msg.is_empty() {
+            hint(ui, p, &msg);
+        }
+        hint(ui, p, t("whisper.hint"));
+        ui.add_space(8.0);
+    }
+
+    fn trn_maintenance(&mut self, ui: &mut egui::Ui, p: &Pal) {
+        if !section_header(ui, p, "trn-maint", t("upd.h"), std::env::var("STRILA_OPEN_ALL").is_ok()) {
+            return;
+        }
+        ui.add_space(6.0);
+        let busy = self.tool_busy.load(Ordering::Relaxed);
+        row(ui, p, t("upd.version"), |ui| ui.label(RichText::new(crate::update::current()).font(mono(12.0)).color(p.text2)));
+        let info = self.upd.lock().unwrap().clone();
+        match &info {
+            Some(Ok(Some(r))) if crate::update::is_newer(&r.version, crate::update::current()) => {
+                row(ui, p, "", |ui| {
+                    ui.label(RichText::new(tf("upd.available", &[&r.version])).font(ui_font(12.5)).color(p.ok));
+                    if ui.link(t("upd.notes")).clicked() {
+                        let _ = open::that(&r.page);
+                    }
+                });
+                if cfg!(windows) {
+                    row(ui, p, "", |ui| {
+                        ui.add_enabled_ui(!busy, |ui| {
+                            if button(ui, p, Some(Icon::Export), t("upd.install"), 1, 0.0, 28.0).clicked() {
+                                let (r, cancel, ctx) = (r.clone(), self.dl_cancel.clone(), ui.ctx().clone());
+                                cancel.store(false, Ordering::Relaxed);
+                                self.save();
+                                self.tool_task(move |cb| {
+                                    let path = crate::update::download(&r, cb, &cancel)?;
+                                    crate::update::run_installer(&path)?;
+                                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                                    Ok(t("upd.installing").into())
+                                });
+                            }
+                        });
+                    });
+                }
+            }
+            Some(Ok(_)) => hint(ui, p, &tf("upd.latest", &[&crate::update::current()])),
+            Some(Err(e)) => hint(ui, p, &tf("upd.failed", &[e])),
+            None => {}
+        }
+        row(ui, p, "", |ui| {
+            ui.add_enabled_ui(!busy, |ui| {
+                if button(ui, p, Some(Icon::Refresh), t("upd.check"), 0, 0.0, 26.0).clicked() {
+                    let upd = self.upd.clone();
+                    self.tool_task(move |_| {
+                        let r = crate::update::latest();
+                        let msg = match &r {
+                            Ok(Some(x)) => x.version.clone(),
+                            Ok(None) => String::new(),
+                            Err(e) => e.clone(),
+                        };
+                        *upd.lock().unwrap() = Some(r);
+                        Ok(msg)
+                    });
+                }
+            });
+        });
+        hint(ui, p, t("upd.hint"));
+        ui.add_space(6.0);
+        // видалення всього завантаженого
+        let size = crate::update::downloads_size();
+        row(ui, p, t("upd.downloads"), |ui| ui.label(RichText::new(format!("{:.0} MB", size as f64 / 1e6)).font(mono(12.0)).color(p.text2)));
+        row(ui, p, "", |ui| {
+            ui.add_enabled_ui(!busy && size > 0, |ui| {
+                if !self.purge_confirm {
+                    if button(ui, p, Some(Icon::Close), t("upd.purge"), 0, 0.0, 26.0).clicked() {
+                        self.purge_confirm = true;
+                    }
+                } else {
+                    if button(ui, p, Some(Icon::Close), t("upd.purge_confirm"), 2, 0.0, 26.0).clicked() {
+                        self.purge_confirm = false;
+                        self.tool_task(|_| crate::update::purge_downloads().map(|b| tf("comp.freed", &[&format!("{:.0}", b as f64 / 1e6)])));
+                    }
+                    if button(ui, p, None, t("btn.cancel"), 0, 0.0, 26.0).clicked() {
+                        self.purge_confirm = false;
+                    }
+                }
+            });
+        });
+        hint(ui, p, t("upd.purge_hint"));
+        ui.add_space(8.0);
     }
 }

@@ -12,6 +12,12 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # whisper.cpp: не під процесор збирача, а під будь-який x64 з AVX2 (приблизно 2013 рік і новіші)
+  GGML_NATIVE: "OFF"
+  GGML_AVX: "ON"
+  GGML_AVX2: "ON"
+  GGML_FMA: "ON"
+  GGML_F16C: "ON"
 
 jobs:
   windows:

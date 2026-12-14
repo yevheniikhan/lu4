@@ -16,7 +16,7 @@ Gemini Live Translate; STRILA бере звук, передає його мод�
 
 Анімація вище коротко показує роботу програми; є також [версія MP4](docs/media/strila-overview.mp4) у кращій якості.
 
-Поточна версія 0.5.1 beta. Програма в тестуванні, тож інтерфейс і формат налаштувань ще змінюються.
+Поточна версія 0.6.0 beta. Програма в тестуванні, тож інтерфейс і формат налаштувань ще змінюються.
 
 ## Як це працює
 
@@ -86,8 +86,16 @@ Gemini Transcribe 1 розшифровує запис із мітками час
 Запис можна перекласти й озвучити: нова доріжка накладається на відео, а під нею лишається фон без голосу
 оригіналу, який відокремлює модель HT-Demucs. Глосарій термінів можна задати самому або зібрати пошуком Google.
 
-Допоміжні компоненти (ffmpeg, yt-dlp, модель HT-Demucs) STRILA завантажує сама з офіційних джерел із перевіркою
-SHA-256 і оновлює кнопкою «Оновити все» на сторінці транскрипції.
+Розпізнавати можна й без хмари: моделі Whisper (типово large-v3-turbo-q8_0) працюють на вашому комп'ютері, і
+звук нікуди не надсилається. Моделі завантажуються з репозиторію whisper.cpp на Hugging Face, перевіряються за
+SHA-256, оновлюються й видаляються на тій самій сторінці.
+
+Кнопка «Нарада» (Ctrl+Shift+R) записує зустріч без перекладу: співрозмовників у лівий канал, ваш мікрофон у правий.
+Після зупинки з'являються транскрипт з підписами «Співрозмовники» і «Я» та підсумок з рішеннями й завданнями.
+
+Допоміжні компоненти (ffmpeg, yt-dlp, моделі HT-Demucs і Whisper) STRILA завантажує сама з офіційних джерел із
+перевіркою SHA-256. Там само можна перевірити оновлення самої програми й одним натисканням видалити все
+завантажене; деінсталятор на запит прибирає ще й налаштування.
 
 ## Перекладачі для команди
 
@@ -100,6 +108,7 @@ STRILA може працювати як сервіс: вузли в Docker за�
 |---|---|
 | F9 | старт / стоп |
 | F7 | «Моя відповідь»: паралельно перекладати мій мікрофон |
+| Ctrl+Shift+R | почати або зупинити запис наради |
 | F8 | змінити напрямок перекладу |
 | F10 | пауза |
 | F11 | увімкнути / вимкнути голос |
@@ -158,6 +167,11 @@ plays and boosts the recording by the same amount, so the model still hears the 
 Windows 10 2004+). "Original through STRILA" plays the source through STRILA with the speaker's voice removed by the
 built-in DeepFilterNet model (about 30 ms delay), keeping music and room sound. The toolbar mixer sets the levels of
 the original voice, the background and the translation during a session.
+
+Recordings can also be recognised offline with Whisper models (large-v3-turbo-q8_0 by default), downloaded from the
+whisper.cpp repository with SHA-256 checks and updated or removed on the same page. The Meeting button (Ctrl+Shift+R)
+records a call without translation, the other side and your microphone on separate channels, and then makes a
+transcript labelled "Others" and "Me" with a summary of decisions and action items.
 
 Subtitles stay on top of every window and can also go out over MQTT. A timer starts and stops translation on a
 schedule. A separate page transcribes, proofreads and summarises recordings, and can translate and dub a video over

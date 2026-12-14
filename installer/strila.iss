@@ -53,6 +53,8 @@ uk.OpenCable=Відкрити сторінку VB-Audio Cable (віртуаль�
 en.OpenCable=Open the VB-Audio Cable page (virtual microphone for translating your speech)
 uk.CableNote=Віртуальний мікрофон не знайдено. Щоб учасники зустрічі чули переклад вашого мовлення, встановіть безкоштовний VB-Audio Cable (потрібні права адміністратора й перезавантаження). Сторінку можна відкрити на останньому кроці.
 en.CableNote=No virtual microphone found. For meeting participants to hear the translation of your speech, install the free VB-Audio Cable (needs administrator rights and a restart). You can open its page on the last step.
+uk.RemoveData=Видалити також налаштування STRILA, завантажені компоненти (ffmpeg, yt-dlp) і моделі (Whisper, HT-Demucs)?%n%nВаші записи, транскрипти й діалоги в теці документів залишаться. Ключі API лишаться в диспетчері облікових даних Windows; їх можна видалити там.
+en.RemoveData=Also remove STRILA settings, downloaded components (ffmpeg, yt-dlp) and models (Whisper, HT-Demucs)?%n%nYour recordings, transcripts and dialogues in the Documents folder stay. API keys stay in Windows Credential Manager; you can remove them there.
 uk.Guide=Посібник
 en.Guide=Guide to
 
@@ -71,6 +73,8 @@ Name: "{autodesktop}\STRILA"; Filename: "{app}\strila.exe"; Tasks: desktopicon
 [Run]
 Filename: "https://vb-audio.com/Cable/"; Description: "{cm:OpenCable}"; Flags: postinstall shellexec skipifsilent; Check: not CableInstalled
 Filename: "{app}\strila.exe"; Description: "{cm:LaunchProgram,STRILA}"; Flags: postinstall nowait skipifsilent
+; оновлення з самої програми йде в тихому режимі: після нього STRILA запускається знову
+Filename: "{app}\strila.exe"; Flags: nowait; Check: WizardSilent
 
 [Code]
 // VB-Audio Cable ставить драйвер у System32\drivers; назва файлу залежить від версії Windows.
@@ -88,6 +92,18 @@ begin
     begin
       Result := True;
       Exit;
+    end;
+end;
+
+// Під час видалення: на запит користувача прибрати й дані програми (налаштування, компоненти, моделі).
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if (CurUninstallStep = usPostUninstall) and not UninstallSilent() then
+    if MsgBox(ExpandConstant('{cm:RemoveData}'), mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
+    begin
+      DelTree(ExpandConstant('{userappdata}\STRILA'), True, True, True);
+      DelTree(ExpandConstant('{localappdata}\STRILA'), True, True, True);
+      DelTree(ExpandConstant('{localappdata}\StemSplitter\stem-splitter-core\cache\models'), True, True, True);
     end;
 end;
 

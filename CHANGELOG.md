@@ -5,9 +5,20 @@ All notable changes to STRILA are documented here. The format follows
 
 ## [Unreleased]
 
-## [0.5.1-beta] - 2026-12-14
+## [0.6.0-beta] - 2026-12-14
 
 ### Added
+- Meeting recording without translation (toolbar "Meeting", Ctrl+Shift+R): the other side (PC sound except STRILA,
+  an output's loopback or an input device) and my microphone on separate channels of `Meetings/<date>/meeting.ogg`;
+  after stopping, a transcript labelled "Others" and "Me" and a detailed summary with decisions and action items.
+- Local Whisper recognition (whisper.cpp via whisper-rs) as an alternative to Gemini Transcribe: no key needed for
+  the transcript, audio stays on the computer. Model manager reads the whisper.cpp repository on Hugging Face (new
+  models appear without updating STRILA), downloads with SHA-256 verification, flags changed models as updates,
+  deletes one or all. Default model large-v3-turbo-q8_0. Official builds target x64 CPUs with AVX2.
+- Updates and removal: "Check for STRILA updates" (GitHub releases, on demand only) downloads the installer, verifies
+  SHA-256 and updates in place; "Remove everything downloaded" deletes ffmpeg, yt-dlp and all models; the
+  uninstaller asks whether to remove settings, components and models as well.
+- "My reply" also on the floating panel and in the right-click menus of the panel and subtitles.
 - "My reply" toolbar button (F7): translates my microphone the other way into the virtual microphone in a parallel
   session; it can be switched on and off mid-conversation without restarting the forward session. While it runs,
   the forward session mutes my live voice in the virtual microphone so it is not heard twice.
