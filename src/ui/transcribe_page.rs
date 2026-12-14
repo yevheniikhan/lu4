@@ -10,7 +10,7 @@ use crate::transcribe::{JobSpec, Source};
 use egui::RichText;
 use std::sync::atomic::Ordering;
 
-const VOICES: &[&str] = &["Charon", "Kore", "Iapetus", "Erinome", "Schedar", "Despina", "Rasalgethi", "Sadaltager", "Orus", "Alnilam",
+pub(super) const VOICES: &[&str] = &["Charon", "Kore", "Iapetus", "Erinome", "Schedar", "Despina", "Rasalgethi", "Sadaltager", "Orus", "Alnilam",
                           "Algieba", "Achird", "Umbriel", "Zubenelgenubi", "Gacrux", "Sulafat", "Vindemiatrix", "Achernar", "Aoede",
                           "Callirrhoe", "Autonoe", "Leda", "Zephyr", "Puck", "Fenrir", "Enceladus", "Algenib", "Laomedeia",
                           "Pulcherrima", "Sadachbia"];

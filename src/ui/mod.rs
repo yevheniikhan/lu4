@@ -342,7 +342,7 @@ impl App {
             // моя відповідь: паралельна сесія з мікрофона, вмикається й посеред розмови
             let mic_on = s.parallel_reverse;
             let mic_tip = format!("{} · F7", tf("tog.mic_tip", &[&e.target_lang.to_uppercase(), &e.source_lang.to_uppercase()]));
-            if toggle(ui, p, Icon::Mic, lbl(t("tog.mic")), mic_on, &tip(t("tog.mic"), &mic_tip)).clicked() {
+            if toggle(ui, p, if mic_on { Icon::Mic } else { Icon::MicOff }, lbl(t("tog.mic")), mic_on, &tip(t("tog.mic"), &mic_tip)).clicked() {
                 self.sh.toggle_mic_reply();
             }
             vsep(ui, p, 28.0);
@@ -1013,6 +1013,25 @@ impl App {
                 }
             });
             row(ui, p, t("aud.monitor"), |ui| Self::device_combo(ui, "rmon", &mut s.reverse_monitor_device, &outputs, &[(DEV_SAME, "aud.same"), (DEV_NONE, "aud.none"), (DEV_DEFAULT, "aud.default")]));
+            // окремий голос для мого перекладу, щоб у двох напрямках не звучав той самий
+            row(ui, p, t("aud.rev_voice"), |ui| {
+                let shown = match s.voice_name_rev.trim() {
+                    "=" => t("aud.rev_voice_same").to_string(),
+                    "" => t("aud.rev_voice_speaker").to_string(),
+                    v => v.to_string(),
+                };
+                egui::ComboBox::from_id_salt("rvoice").width(ui.available_width().min(260.0)).selected_text(shown).show_ui(ui, |ui| {
+                    ui.selectable_value(&mut s.voice_name_rev, "=".to_string(), t("aud.rev_voice_same"));
+                    ui.selectable_value(&mut s.voice_name_rev, String::new(), t("aud.rev_voice_speaker"));
+                    ui.separator();
+                    for v in transcribe_page::VOICES {
+                        ui.selectable_value(&mut s.voice_name_rev, v.to_string(), *v);
+                    }
+                });
+            });
+            if s.voice_name_rev.trim() == "=" && !s.voice_name.trim().is_empty() {
+                hint(ui, p, &tf("aud.rev_voice_warn", &[&s.voice_name.trim()]));
+            }
             hint(ui, p, t("aud.rev_hint"));
             ui.add_space(8.0);
         }

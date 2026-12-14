@@ -101,7 +101,7 @@ pub fn caps(text: &str, p: &Pal) -> RichText {
 #[allow(dead_code)]
 pub enum Icon {
     Play, Stop, Pause, Swap, Speaker, Mute, Subtitles, Panel, Key, Mic, Clock, Document, List, Folder,
-    Export, Plus, Close, External, Contrast, Grip, Rotate, Refresh, Plug, Tone, ChevronDown, ChevronRight,
+    Export, Plus, Close, External, Contrast, Grip, Rotate, Refresh, Plug, Tone, ChevronDown, ChevronRight, MicOff,
 }
 
 fn arc(c: Pos2, r: f32, a0: f32, a1: f32, n: usize) -> Vec<Pos2> {
@@ -156,11 +156,15 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, col: Color32)
             line(p(12.5, 8.0), p(12.5, 10.5));
             line(p(10.5, 8.0), p(10.5, 10.0));
         }
-        Icon::Mic => {
+        Icon::Mic | Icon::MicOff => {
             painter.rect_stroke(Rect::from_min_max(p(6.0, 1.5), p(10.0, 9.5)), 0.0, st, egui::StrokeKind::Inside);
             poly(vec![p(3.5, 7.5), p(3.5, 9.0), p(5.0, 11.5), p(11.0, 11.5), p(12.5, 9.0), p(12.5, 7.5)]);
             line(p(8.0, 11.5), p(8.0, 14.5));
             line(p(5.5, 14.5), p(10.5, 14.5));
+            if icon == Icon::MicOff {
+                // перекреслення
+                line(p(2.0, 2.0), p(14.0, 14.0));
+            }
         }
         Icon::Clock => {
             poly(arc(p(8.0, 8.0), 6.3 * s, 0.0, std::f32::consts::TAU, 28));

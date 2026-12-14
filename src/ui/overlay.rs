@@ -433,7 +433,7 @@ fn panel_frame(ctx: &egui::Context, shared: &Arc<Shared>) {
                 }
                 // «Моя відповідь»: говорити з перекладом у віртуальний мікрофон
                 let mic_tip = format!("{} · F7", t("tog.mic"));
-                if icon_button(ui, &p, Icon::Mic, 32.0, s.parallel_reverse, &mic_tip).clicked() {
+                if icon_button(ui, &p, if s.parallel_reverse { Icon::Mic } else { Icon::MicOff }, 32.0, s.parallel_reverse, &mic_tip).clicked() {
                     shared.toggle_mic_reply();
                 }
                 let item = |ui: &mut egui::Ui, icon: Option<Icon>, txt: String, col: Color32| {

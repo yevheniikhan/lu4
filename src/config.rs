@@ -84,6 +84,8 @@ pub struct Settings {
     pub glossary_file: String,
     /// Готовий голос (speechConfig); порожньо = відтворення голосу мовця.
     pub voice_name: String,
+    /// голос зворотного напрямку: «=» як у прямому, порожньо голос мовця, інакше назва готового голосу
+    pub voice_name_rev: String,
     #[serde(default = "rev_zero")]
     pub config_rev: u32,
     // транскрибування файлів і посилань
@@ -284,6 +286,7 @@ impl Default for Settings {
             glossary_text: String::new(),
             glossary_file: String::new(),
             voice_name: String::new(),
+            voice_name_rev: "=".into(),
             config_rev: CONFIG_REV,
             trn_source: "file".into(),
             trn_file: String::new(),
@@ -651,6 +654,9 @@ impl Settings {
             if self.reverse_monitor_device != DEV_SAME {
                 e.monitor_device = self.reverse_monitor_device.clone();
             }
+            if self.voice_name_rev.trim() != "=" {
+                e.voice_name = self.voice_name_rev.trim().to_string();
+            }
         }
         e
     }
@@ -792,6 +798,15 @@ mod tests {
         s.pass_enabled = true;
         s.mqtt_enabled = true;
         s.direction = "reverse".into();
+        s.voice_name = "Kore".into();
+        s.voice_name_rev = "Charon".into();
+        let (f, r) = s.parallel_pair();
+        assert_eq!((f.voice(), r.voice()), (Some("Kore"), Some("Charon")));
+        s.voice_name_rev = "=".into();
+        assert_eq!(s.parallel_pair().1.voice(), Some("Kore"));
+        s.voice_name_rev = String::new();
+        assert_eq!(s.parallel_pair().1.voice(), None);
+        s.voice_name_rev = "Charon".into();
         let (f, r) = s.parallel_pair();
         assert_eq!((f.source_lang.as_str(), f.target_lang.as_str()), ("en", "uk"));
         assert_eq!(f.input_kind, "system");

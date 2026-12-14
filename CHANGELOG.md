@@ -5,6 +5,15 @@ All notable changes to STRILA are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.6.2-beta] - 2026-12-14
+
+### Added
+- Separate voice for the reverse direction ("Voice of my translation": same as forward, my own replicated voice or a
+  preset voice), applied to F8 switching and to "My reply"; a hint warns when both directions use one preset voice.
+
+### Changed
+- "My reply" shows a crossed-out microphone on the toolbar and floating panel while it is off.
+
 ## [0.6.1-beta] - 2026-12-14
 
 ### Added

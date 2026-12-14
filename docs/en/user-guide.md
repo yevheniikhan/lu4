@@ -1,6 +1,6 @@
 # STRILA: user guide
 
-Version 0.6.1 beta · [Українська версія](../uk/user-guide.md)
+Version 0.6.2 beta · [Українська версія](../uk/user-guide.md)
 
 ## Contents
 
@@ -347,7 +347,13 @@ cable: switch Zoom back to your normal microphone.
 **Audio → Reverse translation (F8)** sets separate devices for the UK → EN direction:
 
 - **Source (microphone):** "same as forward" by default;
-- **Translated voice** and **Monitor:** can differ, for example `CABLE Input` for reverse and headphones for forward.
+- **Translated voice** and **Monitor:** can differ, for example `CABLE Input` for reverse and headphones for forward;
+- **Voice of my translation:** "Same as forward", "My own voice" (the model replicates your voice) or one of the preset
+  voices. If the forward direction uses a preset voice (for example Kore), choose a different one here, otherwise you
+  and the other side sound the same.
+
+The **My reply** button (F7) on the toolbar and the floating panel shows a crossed-out microphone while translation of
+your microphone is off and a plain one while it is on.
 
 "(same as forward)" means the device chosen for the forward direction is used. Switching direction while running
 restarts the connection within 1–2 seconds; the dialogue continues in the same folder.
