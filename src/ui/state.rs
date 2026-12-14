@@ -215,7 +215,44 @@ impl Shared {
             live.set_status(tf("st.starting_both", &[&f.source_lang.to_uppercase(), &f.target_lang.to_uppercase()]), Level::Info);
         }
         self.ctrl.start(f, self.dialogue.clone(), self.secrets.clone(), None);
+        self.ctrl.rev_mic.store(true, Ordering::Relaxed);
         self.ctrl_rev.start_linked(r, self.dialogue.clone(), self.secrets.clone(), None);
+        self.repaint_all();
+    }
+
+    /// «Моя відповідь» (F7): паралельний переклад мого мікрофона в протилежний бік.
+    /// Посеред розмови зворотна сесія додається до прямої без її перезапуску.
+    pub fn toggle_mic_reply(&self) {
+        let on = {
+            let mut g = self.settings.lock().unwrap();
+            g.parallel_reverse = !g.parallel_reverse;
+            g.parallel_reverse
+        };
+        self.save_settings();
+        let s = self.settings.lock().unwrap().clone();
+        let e = s.parallel_pair().1;
+        let (from, to) = (e.source_lang.to_uppercase(), e.target_lang.to_uppercase());
+        if !self.ctrl.is_running() {
+            self.status(if on { t("st.mic_armed").into() } else { t("st.mic_off").into() }, Level::Info);
+            self.repaint_all();
+            return;
+        }
+        if on {
+            if s.is_reverse() {
+                // зараз працює одна сесія у зворотному напрямку: перезапуск як пара «співрозмовник → я» + «я → співрозмовник»
+                self.settings.lock().unwrap().direction = "forward".into();
+                self.restart_pending.store(true, Ordering::Relaxed);
+                self.ctrl.stop();
+            } else {
+                self.ctrl.rev_mic.store(true, Ordering::Relaxed);
+                self.ctrl_rev.start_linked(e, self.dialogue.clone(), self.secrets.clone(), None);
+            }
+            self.status(tf("st.mic_on", &[&from, &to]), Level::Ok);
+        } else {
+            self.ctrl_rev.stop();
+            self.ctrl.rev_mic.store(false, Ordering::Relaxed);
+            self.status(t("st.mic_off").into(), Level::Info);
+        }
         self.repaint_all();
     }
 
@@ -223,6 +260,7 @@ impl Shared {
         self.restart_pending.store(false, Ordering::Relaxed);
         self.ctrl.stop();
         self.ctrl_rev.stop();
+        self.ctrl.rev_mic.store(false, Ordering::Relaxed);
         self.repaint_all();
     }
 
@@ -315,6 +353,7 @@ pub fn spawn_pump(shared: Arc<Shared>, rx: std::sync::mpsc::Receiver<UiEvent>) {
                                 *shared.run_origin.lock().unwrap() = None;
                                 // основна сесія завершилась (кнопка, таймер, помилка): зворотна теж
                                 shared.ctrl_rev.stop();
+                                shared.ctrl.rev_mic.store(false, Ordering::Relaxed);
                             }
                         }
                     }
@@ -366,7 +405,13 @@ pub fn spawn_pump_rev(shared: Arc<Shared>, rx: std::sync::mpsc::Receiver<UiEvent
                     UiEvent::Metrics(m) => live.metrics_rev = Some(m),
                     UiEvent::State { running } => {
                         live.running_rev = running;
-                        if !running { live.metrics_rev = None; }
+                        if !running {
+                            live.metrics_rev = None;
+                            // голос у віртуальному мікрофоні знову веде пряма сесія
+                            if !shared.ctrl_rev.is_running() {
+                                shared.ctrl.rev_mic.store(false, Ordering::Relaxed);
+                            }
+                        }
                     }
                 }
             }

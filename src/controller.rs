@@ -40,6 +40,9 @@ pub struct Controller {
     pub voice: Arc<AtomicBool>,
     pub volumes: Arc<Mutex<Volumes>>,
     pub repaint: Arc<Mutex<Option<egui::Context>>>,
+    /// працює паралельна зворотна сесія: мій живий голос у віртуальному мікрофоні тоді веде вона,
+    /// а пряма сесія свій приглушує, щоб голос не звучав двічі
+    pub rev_mic: Arc<AtomicBool>,
 }
 
 impl Controller {
@@ -53,6 +56,7 @@ impl Controller {
             voice: Arc::new(AtomicBool::new(true)),
             volumes: Arc::new(Mutex::new(Volumes::default())),
             repaint: Arc::new(Mutex::new(None)),
+            rev_mic: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -73,6 +77,7 @@ impl Controller {
             voice: main.voice.clone(),
             volumes: main.volumes.clone(),
             repaint: main.repaint.clone(),
+            rev_mic: main.rev_mic.clone(),
         }
     }
 
@@ -141,6 +146,7 @@ impl Controller {
             voice: self.voice.clone(),
             volumes: self.volumes.clone(),
             repaint: self.repaint.clone(),
+            rev_mic: self.rev_mic.clone(),
         };
         let running = self.running.clone();
         let tx = self.tx.clone();
@@ -210,6 +216,7 @@ struct Session {
     volumes: Arc<Mutex<Volumes>>,
     repaint: Arc<Mutex<Option<egui::Context>>>,
     mqtt: Option<crate::mqtt::Publisher>,
+    rev_mic: Arc<AtomicBool>,
 }
 
 impl Drop for Session {
@@ -297,7 +304,7 @@ impl Session {
                             Err(e) => self.ui(UiEvent::Status(format!("vmic: {e}"), Level::Warn)),
                         }
                     }
-                    if s.vmic_own_voice && (route || s.is_reverse()) {
+                    if s.vmic_own_voice {
                         // мій живий голос: окремий захват мікрофона → той самий кабель (WASAPI змішує потоки)
                         match audio::start_player(&dev, s.vmic_own_volume, 0.3, "vmic_own") {
                             Ok((st, p)) => {
@@ -317,7 +324,7 @@ impl Session {
                             Err(e) => self.ui(UiEvent::Status(format!("vmic: {e}"), Level::Warn)),
                         }
                     }
-                    if route {
+                    if route || own_player.is_some() {
                         self.ui(UiEvent::Status(tf("vmic.active", &[&dev.replace("Input", "Output")]), Level::Ok));
                     }
                 }
@@ -511,6 +518,7 @@ impl Session {
                     if let Some(own) = &own_player {
                         let paused = self.paused.load(Ordering::Relaxed);
                         let mut g = if s.is_reverse() && !paused { v.own * v.own_reverse } else { v.own };
+                        if !s.is_reverse() && self.rev_mic.load(Ordering::Relaxed) { g = 0.0; }
                         let tr_playing = players.iter().any(|p| (p.0.name == "vmic" || p.0.name == "out") && p.level_db() > -45.0);
                         if v.duck && tr_playing && !paused { g *= 0.25; }
                         own.set_volume(g);

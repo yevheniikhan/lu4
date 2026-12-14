@@ -5,6 +5,18 @@ All notable changes to STRILA are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.5.1-beta] - 2026-12-14
+
+### Added
+- "My reply" toolbar button (F7): translates my microphone the other way into the virtual microphone in a parallel
+  session; it can be switched on and off mid-conversation without restarting the forward session. While it runs,
+  the forward session mutes my live voice in the virtual microphone so it is not heard twice.
+
+### Fixed
+- Toolbar items overlapped in a narrow window: toggles shrink to icons (names in tooltips) and the level meters,
+  timer and rotation readouts are hidden when there is no room.
+- My live voice in the virtual microphone again works in the forward direction of a single session.
+
 ## [0.5.0-beta] - 2026-12-13
 
 ### Added

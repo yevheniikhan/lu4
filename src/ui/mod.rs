@@ -256,9 +256,10 @@ impl App {
     }
 
     fn hotkeys(&mut self, ctx: &egui::Context) {
-        let (f8, f9, f10, f11, ctrl_l, ctrl_s) = ctx.input(|i| (i.key_pressed(egui::Key::F8), i.key_pressed(egui::Key::F9),
+        let (f7, f8, f9, f10, f11, ctrl_l, ctrl_s) = ctx.input(|i| (i.key_pressed(egui::Key::F7), i.key_pressed(egui::Key::F8), i.key_pressed(egui::Key::F9),
             i.key_pressed(egui::Key::F10), i.key_pressed(egui::Key::F11), i.modifiers.command && i.key_pressed(egui::Key::L),
             i.modifiers.command && i.key_pressed(egui::Key::S)));
+        if f7 { self.sh.toggle_mic_reply(); }
         if f8 { self.sh.toggle_direction(); }
         if f9 { self.save(); self.sh.toggle_run(); }
         if f10 { self.sh.toggle_pause(); }
@@ -286,6 +287,10 @@ impl App {
         };
         let paused = self.sh.ctrl.paused.load(std::sync::atomic::Ordering::Relaxed);
         let running = running || live_running;
+        // у вузькому вікні перемикачі лишаються самими значками (назва в підказці), щоб нічого не накладалось
+        let compact = ui.available_width() < 1320.0;
+        let lbl = |s: &'static str| if compact { "" } else { s };
+        let tip = |name: &str, extra: &str| if compact { format!("{name} · {extra}") } else { extra.to_string() };
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             // логотип
@@ -323,23 +328,29 @@ impl App {
                 }
                 r.response.on_hover_text(format!("{} · F8", t("aud.reverse")));
             }
+            // моя відповідь: паралельна сесія з мікрофона, вмикається й посеред розмови
+            let mic_on = s.parallel_reverse;
+            let mic_tip = format!("{} · F7", tf("tog.mic_tip", &[&e.target_lang.to_uppercase(), &e.source_lang.to_uppercase()]));
+            if toggle(ui, p, Icon::Mic, lbl(t("tog.mic")), mic_on, &tip(t("tog.mic"), &mic_tip)).clicked() {
+                self.sh.toggle_mic_reply();
+            }
             vsep(ui, p, 28.0);
-            if toggle(ui, p, Icon::Pause, t("tog.pause"), paused, "F10").clicked() { self.sh.toggle_pause(); }
-            if toggle(ui, p, if s.voice_enabled { Icon::Speaker } else { Icon::Mute }, t("tog.voice"), s.voice_enabled, "F11").clicked() {
+            if toggle(ui, p, Icon::Pause, lbl(t("tog.pause")), paused, &tip(t("tog.pause"), "F10")).clicked() { self.sh.toggle_pause(); }
+            if toggle(ui, p, if s.voice_enabled { Icon::Speaker } else { Icon::Mute }, lbl(t("tog.voice")), s.voice_enabled, &tip(t("tog.voice"), "F11")).clicked() {
                 self.sh.toggle_voice();
             }
-            if toggle(ui, p, Icon::Subtitles, t("tog.subtitles"), s.overlay_enabled, "Ctrl+L").clicked() {
+            if toggle(ui, p, Icon::Subtitles, lbl(t("tog.subtitles")), s.overlay_enabled, &tip(t("tog.subtitles"), "Ctrl+L")).clicked() {
                 let mut g = self.sh.settings.lock().unwrap();
                 g.overlay_enabled = !g.overlay_enabled;
             }
-            if toggle(ui, p, Icon::Panel, t("tog.panel"), s.floating_enabled, t("sub.panel_show")).clicked() {
+            if toggle(ui, p, Icon::Panel, lbl(t("tog.panel")), s.floating_enabled, &tip(t("tog.panel"), t("sub.panel_show"))).clicked() {
                 let mut g = self.sh.settings.lock().unwrap();
                 g.floating_enabled = !g.floating_enabled;
             }
             // мікшер: усі гучності в одному місці, діють одразу
             let mix_id = ui.make_persistent_id("mixer");
             let open = ui.memory(|m| m.is_popup_open(mix_id));
-            let r = toggle(ui, p, Icon::Tone, t("tog.mixer"), open, t("mix.tip"));
+            let r = toggle(ui, p, Icon::Tone, lbl(t("tog.mixer")), open, &tip(t("tog.mixer"), t("mix.tip")));
             if r.clicked() {
                 ui.memory_mut(|m| m.toggle_popup(mix_id));
             }
@@ -347,13 +358,17 @@ impl App {
                 ui.set_min_width(380.0);
                 self.mixer(ui, p);
             });
+            ui.add_space(12.0);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 10.0;
+                // справа наліво; що не вміщується, не малюється (спершу зникають індикатори рівня)
+                let fits = |ui: &egui::Ui, w: f32| ui.available_width() >= w + 10.0;
                 let cost = self.sh.dialogue_cost();
                 readout(ui, p, t("m.dialogue_cost"), &format!("USD {cost:.3}"), p.text, 96.0)
                     .on_hover_text(t("m.dialogue_cost_hint"));
                 let tv = self.sh.timer.lock().unwrap().clone();
                 let now = chrono::Local::now().naive_local();
+                if !fits(ui, 76.0) { return; }
                 if let Some(d) = tv.stop_at.filter(|_| live_running) {
                     let left = (d - now).num_seconds();
                     readout(ui, p, t("m.timer"), &crate::schedule::fmt_left(left),
@@ -370,10 +385,13 @@ impl App {
                     }
                     _ => ("--:--".into(), false),
                 };
+                if !fits(ui, 72.0) { return; }
                 readout(ui, p, t("m.rotation"), &rot, if warn { p.warn } else { p.text }, 72.0)
                     .on_hover_text(t("m.rotation_hint"));
+                if !fits(ui, 76.0) { return; }
                 let tc = metrics.as_ref().filter(|_| live_running).map(|m| fmt_hms(m.elapsed)).unwrap_or_else(|| "0:00:00".into());
                 readout(ui, p, t("m.session"), &tc, if live_running { p.text } else { p.text3 }, 76.0);
+                if !fits(ui, 190.0) { return; }
                 vsep(ui, p, 28.0);
                 let (a, b) = if live_running { levels } else { (-90.0, -90.0) };
                 meter_pair(ui, p, [t("m.input"), t("m.output")], [a, b], 170.0);

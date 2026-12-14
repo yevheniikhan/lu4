@@ -1,6 +1,6 @@
 # STRILA: user guide
 
-Version 0.5.0 beta · [Українська версія](../uk/user-guide.md)
+Version 0.5.1 beta · [Українська версія](../uk/user-guide.md)
 
 ## Contents
 
@@ -90,6 +90,7 @@ together with keys stored in Windows Credential Manager.
 | **Start / Stop** | starts or stops translation (F9). The button turns red while running. |
 | **EN → UK / UK → EN** | translation direction (F8). Forward is blue, reverse is orange; the same colours mark language tags in the transcript and the button on the floating panel. |
 | **Pause** | temporarily stops sending audio (F10); the connection stays open. |
+| **My reply** | translates your microphone the other way in parallel (F7); can be turned on mid-conversation, see recipe C. |
 | **Voice** | turns the translated voice on or off (F11); text and subtitles keep working. |
 | **Subtitles** | shows or hides the subtitle window (Ctrl+L). |
 | **Panel** | shows or hides the floating panel. |
@@ -292,8 +293,10 @@ Configure the forward direction as in recipe A and the reverse direction as in r
 **Reverse translation** below). Switch with **F8** or the floating panel: EN → UK while the other side speaks,
 UK → EN while you speak. Both directions go into the same dialogue.
 
-If switching is inconvenient, turn on **Both directions at once** in the **Reverse translation** section. STRILA
-then runs two sessions in parallel:
+If switching is inconvenient, press **My reply** (F7) on the toolbar or turn on **Both directions at once** in the
+**Reverse translation** section: it is the same switch. The button works mid-conversation too: while you listen to the
+meeting, press F7 and the reverse session joins the forward one without a restart; press again to turn it off. Both
+sessions run in parallel:
 
 - the forward session listens to the source from the Source section (for example "PC sound except STRILA" or the
   loopback of your headphones) and translates the other side for you;
