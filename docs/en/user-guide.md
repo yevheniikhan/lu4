@@ -561,6 +561,11 @@ along the arrow towards it. Hovering a block shows the full model and result.
 - **Automatic mode** (no pauses, no human input): the glossary model reviews and fixes the glossary instead of
   you (the draft is kept as `glossary_en-uk_draft.txt`), and the spending limit becomes a hard stop before any
   translation or voice-over spend. It works with every scenario.
+- **Step models**: each step (recognition, glossary, proofreading, translation, voice design, voice-over, summaries)
+  can use its own model; every list accepts a typed model name. Model lists, prices and the recommended models of
+  each scenario come from `catalog/models.json` in the repository and from the Gemini API model list for your key,
+  so new models appear (marked "new") **without a new STRILA version**; refreshed daily or with "Refresh model
+  list". A retired model is replaced automatically with a note in the job log.
 - **Voices designed after the speakers** (Voice design): Gemini describes each speaker's voice in words and Gemini
   3.8 TTS creates a new voice from that description (descriptions in `voices.txt`). The voice is not cloned: Google
   allows replication only with the speaker's own recorded consent.

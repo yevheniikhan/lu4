@@ -26,7 +26,13 @@ All notable changes to STRILA are documented here. The format follows
 - Voice design for dubbing: Gemini describes each original speaker's voice and Gemini 3.8 TTS creates a matching new
   voice (`voices.txt`); voices are not cloned.
 - Local translation and voice-over through OpenAI-compatible servers, with a server check; works without a Google key.
-- Gemini 3.5 Flash-Lite and 3.8 Flash in the text model lists.
+- Model catalogue that updates without a new app version: `catalog/models.json` from the repository (model lists,
+  prices with announced change dates, recommended models of each scenario, TTS voices, replacements for retired
+  models) plus new models found in the Gemini API list for your key (marked "new"). Cached, refreshed daily in the
+  background or with "Refresh model list"; only validated data is accepted, never code.
+- Step models: a separate model for recognition, glossary, proofreading, translation, voice design, voice-over and
+  summaries; every picker accepts a typed model name; a retired model is replaced automatically with a log note.
+- Live transcription and live translation model lists also come from the catalogue.
 - API key security: the key's location and fingerprint, key check, removal, "don't store the key" (memory only),
   links to restrict the key and set budget alerts.
 

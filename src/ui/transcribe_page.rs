@@ -10,10 +10,6 @@ use crate::transcribe::{JobSpec, Source};
 use egui::RichText;
 use std::sync::atomic::Ordering;
 
-pub(super) const VOICES: &[&str] = &["Charon", "Kore", "Iapetus", "Erinome", "Schedar", "Despina", "Rasalgethi", "Sadaltager", "Orus", "Alnilam",
-                          "Algieba", "Achird", "Umbriel", "Zubenelgenubi", "Gacrux", "Sulafat", "Vindemiatrix", "Achernar", "Aoede",
-                          "Callirrhoe", "Autonoe", "Leda", "Zephyr", "Puck", "Fenrir", "Enceladus", "Algenib", "Laomedeia",
-                          "Pulcherrima", "Sadachbia"];
 
 const MEDIA_EXT: &[&str] = &["mp3", "m4a", "aac", "wav", "flac", "ogg", "opus", "wma", "amr", "webm", "mp4", "mkv", "mov",
                              "avi", "wmv", "m4v", "mpg", "mpeg", "3gp", "ts", "mts"];
@@ -30,6 +26,9 @@ impl App {
         ui.add_enabled_ui(!running, |ui| {
             self.trn_source(ui, p, &mut s);
             self.trn_scenario(ui, p, &mut s);
+            if s.trn_source != "dialogue" {
+                self.trn_step_models(ui, p, &mut s);
+            }
             self.trn_options(ui, p, &mut s);
             self.trn_dub(ui, p, &mut s);
             self.trn_glossary(ui, p, &mut s);
@@ -125,11 +124,7 @@ impl App {
             let browser = crate::report::find_browser().is_some();
             hint(ui, p, &tf("trn.pdf_hint", &[&latex.unwrap_or_else(|| t("trn.not_found").into()), &if browser { t("trn.found") } else { t("trn.not_found") }]));
             row(ui, p, t("trn.model"), |ui| {
-                egui::ComboBox::from_id_salt("trn-model").width(170.0).selected_text(&s.trn_text_model).show_ui(ui, |ui| {
-                    for m in crate::genai::TEXT_MODELS {
-                        ui.selectable_value(&mut s.trn_text_model, m.to_string(), *m);
-                    }
-                });
+                model_combo(ui, p, "trn-model", &mut s.trn_text_model, "text");
             });
             let th = [("low", t("trn.think_low").to_string()), ("medium", t("trn.think_medium").to_string()), ("high", t("trn.think_high").to_string())];
             row(ui, p, t("trn.thinking"), |ui| segmented(ui, p, &mut s.trn_thinking, &th, None));
@@ -167,6 +162,7 @@ impl App {
                 self.local_server(ui, p, "llm", &mut s.local_llm_url, &mut s.local_llm_model, None);
                 hint(ui, p, t("vt.local_llm_hint"));
             } else {
+                row(ui, p, t("vt.translate_model"), |ui| model_combo(ui, p, "vt-tr", &mut s.trn_translate_model, "text"));
                 row(ui, p, "", |ui| ui.checkbox(&mut s.trn_review, t("trn.review")));
                 hint(ui, p, t("trn.translate_hint"));
             }
@@ -174,11 +170,7 @@ impl App {
             row(ui, p, "", |ui| ui.checkbox(&mut s.trn_auto_glossary, t("vt.auto_glossary")));
             if s.trn_auto_glossary {
                 row(ui, p, t("vt.gloss_model"), |ui| {
-                    egui::ComboBox::from_id_salt("vt-gloss").width(170.0).selected_text(&s.trn_gloss_model).show_ui(ui, |ui| {
-                        for m in crate::genai::TEXT_MODELS {
-                            ui.selectable_value(&mut s.trn_gloss_model, m.to_string(), *m);
-                        }
-                    });
+                    model_combo(ui, p, "vt-gloss", &mut s.trn_gloss_model, "text");
                 });
                 row(ui, p, "", |ui| ui.checkbox(&mut s.trn_gloss_search, t("vt.gloss_search")));
                 row(ui, p, "", |ui| ui.checkbox(&mut s.trn_gloss_pause, t("vt.gloss_pause")));
@@ -196,16 +188,12 @@ impl App {
         }
         if s.trn_dub && media && s.trn_tts_engine != "local" {
             row(ui, p, t("trn.tts_model"), |ui| {
-                egui::ComboBox::from_id_salt("trn-tts").width(190.0).selected_text(&s.trn_tts_model).show_ui(ui, |ui| {
-                    for m in crate::genai::TTS_MODELS {
-                        ui.selectable_value(&mut s.trn_tts_model, m.to_string(), *m);
-                    }
-                });
+                model_combo(ui, p, "trn-tts", &mut s.trn_tts_model, "tts");
             });
             row(ui, p, t("trn.voice"), |ui| {
                 egui::ComboBox::from_id_salt("trn-voice").width(150.0).selected_text(&s.trn_tts_voice).show_ui(ui, |ui| {
-                    for v in VOICES {
-                        ui.selectable_value(&mut s.trn_tts_voice, v.to_string(), *v);
+                    for v in crate::catalog::voices() {
+                        ui.selectable_value(&mut s.trn_tts_voice, v.clone(), v);
                     }
                 });
             });
@@ -249,7 +237,7 @@ impl App {
                     crate::vtx::apply(&mut tmp, id);
                     let (now, next) = crate::vtx::estimate(&tmp);
                     let sel = cur == Some(*id);
-                    let price = if now == 0.0 { t("vt.free").to_string() } else { tf("vt.per_min", &[&format!("{now:.3}"), &format!("{next:.3}")]) };
+                    let price = if now == 0.0 { t("vt.free").to_string() } else { per_min_text(now, next, &crate::vtx::price_change(&tmp)) };
                     let frame = egui::Frame::new().fill(if sel { p.accent_dim } else { p.raised })
                         .stroke(egui::Stroke::new(1.0_f32, if sel { p.accent } else { p.border })).corner_radius(6.0).inner_margin(8.0);
                     let r = frame.show(ui, |ui| {
@@ -275,7 +263,11 @@ impl App {
         ui.add_space(4.0);
         let (now, next) = crate::vtx::estimate(s);
         let label = match cur { Some(id) => t(&format!("vt.p_{id}")).to_string(), None => t("vt.custom").to_string() };
-        hint(ui, p, &tf("vt.estimate", &[&label, &format!("{:.2}", now * 10.0), &format!("{:.2}", next * 10.0)]));
+        let later = match crate::vtx::price_change(s) {
+            Some(d) if (next - now).abs() > 1e-6 => tf("vt.estimate_later", &[&d, &format!("{:.2}", next * 10.0)]),
+            _ => String::new(),
+        };
+        hint(ui, p, &tf("vt.estimate", &[&label, &format!("{:.2}", now * 10.0), &later]));
         if s.trn_engine == "whisper" && crate::whisper::installed().is_empty() {
             hint(ui, p, t("vt.need_whisper"));
         }
@@ -822,6 +814,13 @@ impl App {
             g.glossary_file = s.trn_glossary_file.trim().to_string();
             g.glossary_text.clear();
         }
+        // виведені з обігу моделі замінюються за каталогом, з приміткою в журналі
+        let notes = std::cell::RefCell::new(Vec::<String>::new());
+        let resolve = |m: &str| -> String {
+            let (id, note) = crate::catalog::resolve(m.trim());
+            if let Some(n) = note { notes.borrow_mut().push(n); }
+            id
+        };
         let speaker_voices: Vec<String> = s.trn_speaker_voices.split(',').map(|v| v.trim().to_string()).filter(|v| !v.is_empty()).collect();
         Ok(JobSpec {
             source,
@@ -883,6 +882,11 @@ impl App {
             cost_limit: if s.trn_dub || s.trn_translate { s.trn_cost_limit as f64 } else { 0.0 },
             cost_per_min: crate::vtx::estimate_today(s),
             auto_mode: s.trn_auto_mode,
+            asr_model: resolve(&s.trn_asr_model),
+            proof_model: resolve(&s.trn_proof_model),
+            translate_model: resolve(&s.trn_translate_model),
+            voice_model: resolve(&s.trn_voice_model),
+            notes: notes.into_inner(),
         })
     }
 
@@ -1224,5 +1228,94 @@ impl App {
         });
         hint(ui, p, t("upd.purge_hint"));
         ui.add_space(8.0);
+    }
+}
+
+/// Вибір моделі з каталогу (оновлюється без нової версії) і нових моделей API; можна вписати власну назву.
+pub(super) fn model_combo(ui: &mut egui::Ui, p: &Pal, id: &str, value: &mut String, kind: &str) {
+    let list = crate::catalog::list(kind);
+    let (_, note) = crate::catalog::resolve(value);
+    let shown = if note.is_some() { format!("{value} ⚠") } else { value.clone() };
+    egui::ComboBox::from_id_salt(id).width(210.0).selected_text(shown).show_ui(ui, |ui| {
+        ui.set_min_width(300.0);
+        ui.add(egui::TextEdit::singleline(value).hint_text(t("cat.custom")).font(mono(12.0)).desired_width(280.0));
+        ui.separator();
+        for c in &list {
+            let price = match crate::catalog::price(&c.id) {
+                Some(((i, o), _, _)) => format!("  USD {i}/{o}"),
+                None => crate::catalog::per_min(&c.id).map(|m| format!("  {}", tf("vt.per_min", &[&m]))).unwrap_or_default(),
+            };
+            let label = format!("{}{}{}", c.id, if c.new { format!("  · {}", t("cat.new")) } else { String::new() }, price);
+            ui.selectable_value(value, c.id.clone(), RichText::new(label).font(mono(11.5)).color(if c.new { p.accent } else { p.text }))
+                .on_hover_text(&c.label);
+        }
+    });
+    if let Some(n) = note {
+        ui.label(RichText::new(n).font(ui_font(11.0)).color(p.warn));
+    }
+}
+
+impl App {
+    /// Моделі кожного етапу й оновлення переліку моделей.
+    pub(super) fn trn_step_models(&mut self, ui: &mut egui::Ui, p: &Pal, s: &mut Settings) {
+        if !section_header(ui, p, "vt-models", t("cat.h"), true) {
+            return;
+        }
+        ui.add_space(6.0);
+        if s.trn_engine != "whisper" {
+            row(ui, p, t("wf.asr"), |ui| model_combo(ui, p, "m-asr", &mut s.trn_asr_model, "transcribe"));
+        }
+        row(ui, p, t("wf.glossary"), |ui| model_combo(ui, p, "m-gloss", &mut s.trn_gloss_model, "text"));
+        row(ui, p, t("wf.proofread"), |ui| model_combo(ui, p, "m-proof", &mut s.trn_proof_model, "text"));
+        if s.trn_translate_engine == "local" {
+            row(ui, p, t("wf.translate"), |ui| {
+                ui.add(egui::TextEdit::singleline(&mut s.local_llm_model).desired_width(150.0).font(mono(12.0)));
+                egui::ComboBox::from_id_salt("m-llm").width(40.0).selected_text("").show_ui(ui, |ui| {
+                    for m in crate::catalog::local_models().llm {
+                        ui.selectable_value(&mut s.local_llm_model, m.clone(), m);
+                    }
+                });
+            });
+        } else {
+            row(ui, p, t("wf.translate"), |ui| model_combo(ui, p, "m-tr", &mut s.trn_translate_model, "text"));
+        }
+        if s.trn_tts_engine != "local" {
+            row(ui, p, t("wf.voices"), |ui| model_combo(ui, p, "m-voice", &mut s.trn_voice_model, "text"));
+            row(ui, p, t("wf.tts"), |ui| model_combo(ui, p, "m-tts", &mut s.trn_tts_model, "tts"));
+        }
+        row(ui, p, t("wf.summary"), |ui| model_combo(ui, p, "m-sum", &mut s.trn_text_model, "text"));
+        hint(ui, p, t("cat.hint"));
+        ui.add_space(4.0);
+        let (date, remote, found, api) = crate::catalog::info();
+        let api = chrono::DateTime::parse_from_rfc3339(&api).map(|d| d.with_timezone(&chrono::Local).format("%d.%m.%Y %H:%M").to_string()).unwrap_or_else(|_| t("cat.never").into());
+        let date = chrono::NaiveDate::parse_from_str(&date, "%Y-%m-%d").map(|d| d.format("%d.%m.%Y").to_string()).unwrap_or(date);
+        hint(ui, p, &tf("cat.info", &[&date, &if remote { t("cat.remote") } else { t("cat.builtin") }, &found, &api]));
+        ui.horizontal(|ui| {
+            let busy = self.tool_busy.load(Ordering::Relaxed);
+            if ui.add_enabled(!busy, egui::Button::new(t("cat.refresh"))).clicked() {
+                let key = self.sh.secrets.get(crate::secrets::GEMINI_KEY);
+                self.tool_task(move |_| {
+                    let r = crate::catalog::refresh_remote();
+                    let a = if key.trim().is_empty() { Err(t("trn.no_key").to_string()) } else { crate::catalog::refresh_api(&key) };
+                    Ok(tf("cat.refreshed", &[
+                        &r.map(|d| d.to_string()).unwrap_or_else(|e| format!("— ({e})")),
+                        &a.map(|n| n.to_string()).unwrap_or_else(|e| format!("— ({e})")),
+                    ]))
+                });
+            }
+            ui.checkbox(&mut s.models_auto_refresh, t("cat.auto"));
+        });
+        let msg = self.tool_msg.lock().unwrap().clone();
+        if !msg.is_empty() {
+            hint(ui, p, &msg);
+        }
+        ui.add_space(8.0);
+    }
+}
+
+fn per_min_text(now: f64, next: f64, change: &Option<String>) -> String {
+    match change {
+        Some(d) if (next - now).abs() > 1e-6 => tf("vt.per_min_change", &[&format!("{now:.3}"), d, &format!("{next:.3}")]),
+        _ => tf("vt.per_min", &[&format!("{now:.3}")]),
     }
 }

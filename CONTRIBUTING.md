@@ -23,3 +23,10 @@ Thank you for helping. STRILA is a small project, so the process is light.
 - `rustfmt` defaults with a line width of about 130 characters (as in the existing code).
 - Comments in Ukrainian or English are both fine; log messages may be in Ukrainian.
 - Never log secrets: register any new secret with `logging::register_secret`.
+
+## Model catalogue
+
+`catalog/models.json` is read by every installed STRILA from the `main` branch (and embedded at build time as a
+fallback). To add a model, change a price or retire a model, edit that file, bump `"updated"` (YYYY-MM-DD) and keep
+`"schema": 1`. Only data is allowed: model ids (`[A-Za-z0-9._:/-]`), prices in USD per 1M tokens with optional
+`"until"` dates, `"retired"` with a `"replacement"`, scenario models and voice names. `cargo test catalog` checks it.

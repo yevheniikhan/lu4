@@ -241,6 +241,13 @@ pub struct JobSpec {
     pub cost_per_min: f64,
     /// без участі людини: замість паузи глосарій перевіряє модель, а перевищення межі витрат зупиняє завдання
     pub auto_mode: bool,
+    /// моделі етапів; порожньо = text_model (або типова модель розпізнавання)
+    pub asr_model: String,
+    pub proof_model: String,
+    pub translate_model: String,
+    pub voice_model: String,
+    /// примітки для журналу (наприклад, заміна виведеної моделі)
+    pub notes: Vec<String>,
 }
 
 impl Default for JobSpec {
@@ -256,7 +263,26 @@ impl Default for JobSpec {
             auto_glossary: false, gloss_model: "gemini-4-hydrogen".into(), gloss_search: false, gloss_pause: false,
             translate_engine: "gemini".into(), local_llm_url: String::new(), local_llm_model: String::new(),
             cost_limit: 0.0, cost_per_min: 0.0, auto_mode: false,
+            asr_model: String::new(), proof_model: String::new(), translate_model: String::new(), voice_model: String::new(), notes: vec![],
         }
+    }
+}
+
+impl JobSpec {
+    fn pick<'a>(&'a self, m: &'a str) -> &'a str {
+        if m.trim().is_empty() { &self.text_model } else { m }
+    }
+    pub fn asr(&self) -> &str {
+        if self.asr_model.trim().is_empty() { genai::TRANSCRIBE_MODEL } else { &self.asr_model }
+    }
+    pub fn proof(&self) -> &str {
+        self.pick(&self.proof_model)
+    }
+    pub fn translator(&self) -> &str {
+        self.pick(&self.translate_model)
+    }
+    pub fn voicer(&self) -> &str {
+        self.pick(&self.voice_model)
     }
 }
 
@@ -543,6 +569,9 @@ fn run(spec: &JobSpec, key: &str, ctx: &Ctx) -> Result<(), String> {
         spec_ai.summary_detailed = false;
     }
     let spec = &spec_ai;
+    for n in &spec.notes {
+        ctx.note(n.clone());
+    }
     let client = Client::new(key);
     // назва й тека
     let title = match &spec.source {
@@ -619,7 +648,7 @@ fn run(spec: &JobSpec, key: &str, ctx: &Ctx) -> Result<(), String> {
             ctx.stage(tf("trn.st_transcribe", &[&(i + 1), &n]), 0.25 + 0.45 * i as f32 / n as f32);
             ctx.step_progress("asr", 0.2 + 0.8 * i as f32 / n as f32);
             let file = client.upload(part, media::SPEECH_MIME).map_err(|e| e.to_string())?;
-            let res = client.transcribe(genai::TRANSCRIBE_MODEL, &file, &cfg);
+            let res = client.transcribe(spec.asr(), &file, &cfg);
             client.delete(&file);
             let (tparts, vocab_ok) = res.map_err(|e| e.to_string())?;
             if !vocab_ok && i == 0 {
@@ -752,7 +781,7 @@ fn run(spec: &JobSpec, key: &str, ctx: &Ctx) -> Result<(), String> {
         ctx.check()?;
         ctx.step("proofread", crate::vtx::StepState::Running);
         ctx.stage(t("trn.st_context").into(), 0.72);
-        let opts = refine::Opts { model: spec.text_model.clone(), thinking: spec.thinking.clone(), search: spec.search };
+        let opts = refine::Opts { model: spec.proof().to_string(), thinking: spec.thinking.clone(), search: spec.search };
         let (corrected, report_md, used) = refine::proofread(&client, &opts, &transcript, &context, &vocabulary, &|i, n| {
             ctx.stage(tf("trn.st_proof", &[&i, &n]), 0.75 + 0.1 * i as f32 / n.max(1) as f32);
             ctx.step_progress("proofread", i as f32 / n.max(1) as f32);
@@ -777,7 +806,7 @@ fn run(spec: &JobSpec, key: &str, ctx: &Ctx) -> Result<(), String> {
         if src == tgt {
             ctx.note(tf("trn.same_lang", &[&src.to_uppercase()]));
         } else {
-            let opts = refine::Opts { model: spec.text_model.clone(), thinking: spec.thinking.clone(), search: false };
+            let opts = refine::Opts { model: spec.translator().to_string(), thinking: spec.thinking.clone(), search: false };
             let mut instruction = spec.profile.instruction(&src, &tgt);
             if !extra_instruction.is_empty() {
                 if !instruction.is_empty() {
@@ -810,7 +839,7 @@ fn run(spec: &JobSpec, key: &str, ctx: &Ctx) -> Result<(), String> {
                     if dub_opts.voice_design && dub_opts.engine != "local" {
                         ctx.step("voices", crate::vtx::StepState::Running);
                         ctx.stage(t("wf.st_voices").into(), 0.9);
-                        match crate::dub::design_voices(&client, &spec.text_model, &dub_opts.tts_model, &text_for_summary, orig, &tgt,
+                        match crate::dub::design_voices(&client, spec.voicer(), &dub_opts.tts_model, &text_for_summary, orig, &tgt,
                                                         &tmp.join("voices"), &|i, n| ctx.step_progress("voices", i as f32 / n.max(1) as f32), ctx.cancel) {
                             Ok((v, notes)) => {
                                 if !notes.is_empty() {

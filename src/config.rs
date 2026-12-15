@@ -159,6 +159,13 @@ pub struct Settings {
     pub trn_cost_limit: f32,
     /// автоматичний режим перекладу відео: без зупинок; глосарій перевіряє модель, межа витрат зупиняє завдання
     pub trn_auto_mode: bool,
+    /// моделі етапів перекладу відео (переклад окремо від підсумків, які беруть trn_text_model)
+    pub trn_asr_model: String,
+    pub trn_proof_model: String,
+    pub trn_translate_model: String,
+    pub trn_voice_model: String,
+    /// раз на добу оновлювати каталог моделей з репозиторію STRILA і перелік моделей Gemini API
+    pub models_auto_refresh: bool,
     /// ключ API лише на час роботи програми (не зберігається на диску й у сховищі Windows)
     pub key_session_only: bool,
     // трансляція субтитрів через MQTT
@@ -369,6 +376,11 @@ impl Default for Settings {
             local_tts_voice: String::new(),
             trn_cost_limit: 1.0,
             trn_auto_mode: false,
+            trn_asr_model: "gemini-transcribe-1".into(),
+            trn_proof_model: "gemini-4-hydrogen".into(),
+            trn_translate_model: "gemini-4-hydrogen".into(),
+            trn_voice_model: "gemini-4-hydrogen".into(),
+            models_auto_refresh: true,
             key_session_only: false,
             mqtt_enabled: false,
             mqtt_host: String::new(),

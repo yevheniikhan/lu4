@@ -125,6 +125,9 @@ impl App {
             mqtt_password, key_check: Default::default(), local_probe: Default::default(), key_session_prev: false,
         };
         app.key_session_prev = app.sh.settings.lock().unwrap().key_session_only;
+        if app.sh.settings.lock().unwrap().models_auto_refresh && std::env::var("STRILA_DEMO").is_err() {
+            crate::catalog::refresh_if_stale(app.sh.secrets.get(GEMINI_KEY));
+        }
         app.refresh_devices();
         app.demo_from_env();
         {
@@ -804,7 +807,9 @@ impl App {
             ui.add_space(6.0);
             row(ui, p, t("conn.model"), |ui| {
                 egui::ComboBox::from_id_salt("model").width(ui.available_width() - 4.0).selected_text(&s.model).show_ui(ui, |ui| {
-                    for m in MODELS { ui.selectable_value(&mut s.model, m.to_string(), *m); }
+                    let mut list = crate::catalog::ids("live_translate");
+                    for m in MODELS { if !list.iter().any(|x| x == m) { list.push(m.to_string()); } }
+                    for m in list { ui.selectable_value(&mut s.model, m.clone(), m); }
                 });
             });
             row(ui, p, "", |ui| ui.add(egui::TextEdit::singleline(&mut s.model).font(mono(12.0)).desired_width(ui.available_width())));
@@ -1068,8 +1073,8 @@ impl App {
                     ui.selectable_value(&mut s.voice_name_rev, "=".to_string(), t("aud.rev_voice_same"));
                     ui.selectable_value(&mut s.voice_name_rev, String::new(), t("aud.rev_voice_speaker"));
                     ui.separator();
-                    for v in transcribe_page::VOICES {
-                        ui.selectable_value(&mut s.voice_name_rev, v.to_string(), *v);
+                    for v in &crate::catalog::voices() {
+                        ui.selectable_value(&mut s.voice_name_rev, v.to_string(), v.as_str());
                     }
                 });
             });

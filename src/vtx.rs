@@ -12,87 +12,59 @@ use std::time::Duration;
 
 pub const PRESETS: &[&str] = &["local", "economy", "standard", "premium"];
 
-/// Застосовує сценарій до налаштувань перекладу відео.
+/// Застосовує сценарій до налаштувань перекладу відео. Моделі етапів беруться з каталогу
+/// (оновлюється без нової версії програми), решта параметрів задана тут.
 pub fn apply(s: &mut Settings, preset: &str) {
     let stems = crate::stems::AVAILABLE;
+    let preset = if PRESETS.contains(&preset) { preset } else { "standard" };
+    let m = crate::catalog::preset(preset);
+    let set = |dst: &mut String, v: &str| if !v.is_empty() { *dst = v.to_string() };
     s.trn_preset = preset.to_string();
     s.trn_translate = true;
     s.trn_dub = true;
     s.trn_timestamps = true;
     s.trn_smart = false;
-    match preset {
-        "local" => {
-            s.trn_engine = "whisper".into();
-            s.trn_diarization = false;
-            s.trn_proofread = false;
-            s.trn_auto_glossary = false;
-            s.trn_gloss_pause = false;
-            s.trn_translate_engine = "local".into();
-            s.trn_review = false;
-            s.trn_tts_engine = "local".into();
-            s.trn_voice_design = false;
-            s.trn_bg_separate = stems;
-            s.trn_max_speed = 1.3;
-        }
-        "economy" => {
-            s.trn_engine = "gemini".into();
-            s.trn_diarization = false;
-            s.trn_proofread = false;
-            s.trn_auto_glossary = true;
-            s.trn_gloss_model = "gemini-3.5-flash-lite".into();
-            s.trn_gloss_search = false;
-            s.trn_gloss_pause = false;
-            s.trn_translate_engine = "gemini".into();
-            s.trn_text_model = "gemini-3.5-flash-lite".into();
-            s.trn_thinking = "low".into();
-            s.trn_review = false;
-            s.trn_tts_engine = "gemini".into();
-            s.trn_tts_model = "gemini-3.8-flash-lite-tts".into();
-            s.trn_voice_design = false;
-            s.trn_bg_separate = false;
-            s.trn_max_speed = 1.3;
-        }
-        "premium" => {
-            s.trn_engine = "gemini".into();
-            s.trn_diarization = true;
-            s.trn_proofread = true;
-            s.trn_search = true;
-            s.trn_auto_glossary = true;
-            s.trn_gloss_model = "gemini-4-carbon".into();
-            s.trn_gloss_search = true;
-            s.trn_gloss_pause = true;
-            s.trn_translate_engine = "gemini".into();
-            s.trn_text_model = "gemini-4-carbon".into();
-            s.trn_thinking = "high".into();
-            s.trn_review = true;
-            s.trn_tts_engine = "gemini".into();
-            s.trn_tts_model = "gemini-3.8-flash-tts".into();
-            s.trn_voice_design = true;
-            s.trn_bg_separate = stems;
-            s.trn_max_speed = 1.25;
-        }
-        _ => {
-            // standard
-            s.trn_preset = "standard".into();
-            s.trn_engine = "gemini".into();
-            s.trn_diarization = true;
-            s.trn_proofread = true;
-            s.trn_search = false;
-            s.trn_auto_glossary = true;
-            s.trn_gloss_model = "gemini-4-hydrogen".into();
-            s.trn_gloss_search = true;
-            s.trn_gloss_pause = false;
-            s.trn_translate_engine = "gemini".into();
-            s.trn_text_model = "gemini-4-hydrogen".into();
-            s.trn_thinking = "medium".into();
-            s.trn_review = false;
-            s.trn_tts_engine = "gemini".into();
-            s.trn_tts_model = "gemini-3.8-flash-tts".into();
-            s.trn_voice_design = false;
-            s.trn_bg_separate = stems;
-            s.trn_max_speed = 1.3;
-        }
+    if preset == "local" {
+        s.trn_engine = "whisper".into();
+        s.trn_diarization = false;
+        s.trn_proofread = false;
+        s.trn_auto_glossary = false;
+        s.trn_gloss_pause = false;
+        s.trn_translate_engine = "local".into();
+        s.trn_review = false;
+        s.trn_tts_engine = "local".into();
+        s.trn_voice_design = false;
+        s.trn_bg_separate = stems;
+        s.trn_max_speed = 1.3;
+        set(&mut s.local_llm_model, &m.llm);
+        set(&mut s.local_tts_model, &m.tts);
+        return;
     }
+    s.trn_engine = "gemini".into();
+    s.trn_translate_engine = "gemini".into();
+    s.trn_tts_engine = "gemini".into();
+    s.trn_auto_glossary = true;
+    set(&mut s.trn_asr_model, &m.asr);
+    set(&mut s.trn_gloss_model, &m.glossary);
+    set(&mut s.trn_proof_model, &m.proofread);
+    set(&mut s.trn_translate_model, &m.translate);
+    set(&mut s.trn_voice_model, &m.voices);
+    set(&mut s.trn_tts_model, &m.tts);
+    let (diar, proof, search, gsearch, pause, think, review, voices, bg, speed) = match preset {
+        "economy" => (false, false, false, false, false, "low", false, false, false, 1.3),
+        "premium" => (true, true, true, true, true, "high", true, true, stems, 1.25),
+        _ => (true, true, false, true, false, "medium", false, false, stems, 1.3),
+    };
+    s.trn_diarization = diar;
+    s.trn_proofread = proof;
+    s.trn_search = search;
+    s.trn_gloss_search = gsearch;
+    s.trn_gloss_pause = pause;
+    s.trn_thinking = think.into();
+    s.trn_review = review;
+    s.trn_voice_design = voices;
+    s.trn_bg_separate = bg;
+    s.trn_max_speed = speed;
 }
 
 /// Який сценарій відповідає поточним налаштуванням (None: змінено вручну).
@@ -100,56 +72,65 @@ pub fn current(s: &Settings) -> Option<&'static str> {
     PRESETS.iter().copied().find(|p| {
         let mut x = s.clone();
         apply(&mut x, p);
+        let local_tr = x.trn_translate_engine == "local";
+        let local_tts = x.trn_tts_engine == "local";
         x.trn_engine == s.trn_engine && x.trn_diarization == s.trn_diarization && x.trn_proofread == s.trn_proofread
             && x.trn_auto_glossary == s.trn_auto_glossary && x.trn_gloss_pause == s.trn_gloss_pause
             && x.trn_translate_engine == s.trn_translate_engine && x.trn_review == s.trn_review
             && x.trn_tts_engine == s.trn_tts_engine && x.trn_voice_design == s.trn_voice_design
-            && (x.trn_translate_engine == "local" || x.trn_text_model == s.trn_text_model)
-            && (x.trn_tts_engine == "local" || x.trn_tts_model == s.trn_tts_model)
-            && (!x.trn_auto_glossary || x.trn_gloss_model == s.trn_gloss_model)
             && x.trn_bg_separate == s.trn_bg_separate
+            && (local_tr || x.trn_translate_model == s.trn_translate_model)
+            && (local_tts || x.trn_tts_model == s.trn_tts_model)
+            && (!x.trn_proofread || x.trn_proof_model == s.trn_proof_model)
+            && (!x.trn_auto_glossary || x.trn_gloss_model == s.trn_gloss_model)
+            && (x.trn_engine == "whisper" || x.trn_asr_model == s.trn_asr_model)
+            && (!x.trn_voice_design || x.trn_voice_model == s.trn_voice_model)
     })
 }
 
 // ------------------------------------------------------------------ вартість
 
-/// Ціна моделі за 1 млн токенів (вхід, вихід), USD. `y2027`: ціни з 1.1.2027 (Flash і TTS дорожчають удвічі).
-pub fn price(model: &str, y2027: bool) -> (f64, f64) {
-    let k = if y2027 { 2.0 } else { 1.0 };
-    match model {
-        "gemini-3.5-flash-lite" => (0.30, 2.50),
-        "gemini-3.8-flash" => (0.75 * k, 3.75 * k),
-        "gemini-4-hydrogen" => (1.50, 7.50),
-        "gemini-4-neon" => (3.0, 15.0),
-        "gemini-4-carbon" | "gemini-4-argon" => (4.0, 20.0),
-        "gemini-3.8-flash-tts" => (0.50 * k, 9.0 * k),
-        "gemini-3.8-flash-lite-tts" => (0.50 * k, 6.0 * k),
-        _ => (2.0, 10.0),
+/// Ціна моделі за 1 млн токенів (вхід, вихід), USD, з каталогу: зараз або після оголошеної зміни.
+/// Для моделей без ціни в каталозі (нові з API) береться обережна оцінка.
+pub fn price(model: &str, later: bool) -> (f64, f64) {
+    match crate::catalog::price(model) {
+        Some((now, next, _)) => if later { next } else { now },
+        None if model.contains("tts") => (1.0, 18.0),
+        None => (4.0, 20.0),
     }
+}
+
+/// Дата найближчої оголошеної зміни цін для моделей налаштувань (dd.mm.yyyy).
+pub fn price_change(s: &Settings) -> Option<String> {
+    [&s.trn_gloss_model, &s.trn_proof_model, &s.trn_translate_model, &s.trn_tts_model].iter()
+        .filter_map(|m| crate::catalog::price(m).and_then(|p| p.2)).min_by_key(|d| d.split('.').rev().collect::<Vec<_>>().join(""))
 }
 
 fn think(level: &str) -> f64 {
     match level { "high" => 3.0, "medium" => 2.0, _ => 1.2 }
 }
 
-/// Орієнтовна вартість хвилини відео, USD: (до 31.12.2026, з 1.1.2027).
+/// Орієнтовна вартість хвилини відео, USD: (за чинними цінами, після оголошеної зміни цін).
 /// Розрахунок: ~160 слів мовлення на хвилину, переклад частинами з оглядом тексту, 25 аудіотокенів на секунду озвучки.
 pub fn estimate(s: &Settings) -> (f64, f64) {
-    let one = |y: bool| -> f64 {
+    let one = |later: bool| -> f64 {
         let mut usd = 0.0;
-        let tok = |model: &str, i: f64, o: f64| { let (pi, po) = price(model, y); (i * pi + o * po) / 1e6 };
+        let tok = |model: &str, i: f64, o: f64| { let (pi, po) = price(model, later); (i * pi + o * po) / 1e6 };
         if s.trn_engine != "whisper" {
-            usd += 0.005; // Gemini Transcribe
+            usd += crate::catalog::per_min(&s.trn_asr_model).unwrap_or(0.005);
         }
         let th = think(&s.trn_thinking);
         if s.trn_auto_glossary {
             usd += tok(&s.trn_gloss_model, 400.0, 120.0 * 2.0);
+            if s.trn_auto_mode {
+                usd += tok(&s.trn_gloss_model, 600.0, 240.0);
+            }
         }
         if s.trn_proofread {
-            usd += tok(&s.trn_text_model, 900.0, 300.0 * th);
+            usd += tok(&s.trn_proof_model, 900.0, 300.0 * th);
         }
         if s.trn_translate_engine != "local" {
-            let pass = tok(&s.trn_text_model, 900.0, 320.0 * th);
+            let pass = tok(&s.trn_translate_model, 900.0, 320.0 * th);
             usd += pass * if s.trn_review { 2.0 } else { 1.0 };
         }
         if s.trn_dub && s.trn_tts_engine != "local" {
@@ -162,9 +143,7 @@ pub fn estimate(s: &Settings) -> (f64, f64) {
 
 /// Вартість хвилини за цінами, чинними сьогодні.
 pub fn estimate_today(s: &Settings) -> f64 {
-    use chrono::Datelike;
-    let (now, next) = estimate(s);
-    if chrono::Local::now().year() >= 2027 { next } else { now }
+    estimate(s).0
 }
 
 // ------------------------------------------------------------------ етапи
@@ -206,9 +185,9 @@ pub fn plan(spec: &JobSpec) -> Vec<Step> {
         let d = if spec.engine == "whisper" {
             format!("Whisper {} · {}", spec.whisper_model, t("wf.local"))
         } else if spec.diarization {
-            format!("{} · {}", crate::genai::TRANSCRIBE_MODEL, t("wf.speakers"))
+            format!("{} · {}", spec.asr(), t("wf.speakers"))
         } else {
-            crate::genai::TRANSCRIBE_MODEL.to_string()
+            spec.asr().to_string()
         };
         v.push(step("asr", d));
     }
@@ -225,21 +204,21 @@ pub fn plan(spec: &JobSpec) -> Vec<Step> {
         v.push(step("cost", if spec.auto_mode { format!("≤ USD {:.2} · {}", spec.cost_limit, t("wf.autostop")) } else { format!("≤ USD {:.2}", spec.cost_limit) }));
     }
     if spec.proofread {
-        v.push(step("proofread", if spec.search { format!("{} + Google Search", spec.text_model) } else { spec.text_model.clone() }));
+        v.push(step("proofread", if spec.search { format!("{} + Google Search", spec.proof()) } else { spec.proof().to_string() }));
     }
     if tr {
         let d = if spec.translate_engine == "local" {
             format!("{} · {}", spec.local_llm_model, t("wf.local"))
         } else if spec.review {
-            format!("{} + {}", spec.text_model, t("wf.editor"))
+            format!("{} + {}", spec.translator(), t("wf.editor"))
         } else {
-            spec.text_model.clone()
+            spec.translator().to_string()
         };
         v.push(step("translate", d));
     }
     if spec.dub {
         if spec.dub_opts.engine != "local" && spec.dub_opts.voice_design {
-            v.push(step("voices", format!("{} → Voice design", spec.text_model)));
+            v.push(step("voices", format!("{} → Voice design", spec.voicer())));
         }
         let d = if spec.dub_opts.engine == "local" {
             format!("{} · {}", spec.dub_opts.local_model, t("wf.local"))

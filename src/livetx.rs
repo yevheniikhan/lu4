@@ -157,6 +157,13 @@ async fn channel_loop(ch: usize, endpoint: Arc<dyn Fn(&str) -> Result<Endpoint, 
     let b64 = base64::engine::general_purpose::STANDARD;
     let mut model_idx = 0usize;
     let mut handle: Option<String> = None;
+    // моделі з каталогу (оновлюється без нової версії), далі вбудовані як запасні
+    let mut models = crate::catalog::ids("live_transcribe");
+    for m in LIVE_MODELS {
+        if !models.iter().any(|x| x == m) {
+            models.push(m.to_string());
+        }
+    }
     let mut pending: Vec<Vec<u8>> = Vec::new(); // звук, що прийшов, поки з'єднання не готове
     let mut utt_start: Option<f64> = None;
     let mut failures = 0u32;
@@ -165,7 +172,7 @@ async fn channel_loop(ch: usize, endpoint: Arc<dyn Fn(&str) -> Result<Endpoint, 
         if stop.load(Ordering::Relaxed) && pending.is_empty() {
             break;
         }
-        let model = LIVE_MODELS[model_idx.min(LIVE_MODELS.len() - 1)];
+        let model = models[model_idx.min(models.len() - 1)].as_str();
         let ep = match endpoint(model) {
             Ok(e) => e,
             Err(e) => {
@@ -242,7 +249,7 @@ async fn channel_loop(ch: usize, endpoint: Arc<dyn Fn(&str) -> Result<Endpoint, 
             Ok(Err(e)) => {
                 log::warn!("live[{ch}] {model}: {e}");
                 if gemini::classify(&e) == gemini::ErrKind::Fatal && (e.to_lowercase().contains("not found") || e.contains("1008"))
-                    && model_idx + 1 < LIVE_MODELS.len() {
+                    && model_idx + 1 < models.len() {
                     model_idx += 1;
                     handle = None;
                     continue;

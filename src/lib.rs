@@ -1,5 +1,6 @@
 //! STRILA: ядро синхронного перекладу (спільне для програми з вікнами і strila-node без вікон).
 pub mod audio;
+pub mod catalog;
 pub mod config;
 pub mod controller;
 pub mod dub;
