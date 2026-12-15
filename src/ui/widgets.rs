@@ -91,6 +91,11 @@ pub fn mono(size: f32) -> FontId {
     FontId::new(size, FontFamily::Monospace)
 }
 
+/// Піксельний шрифт (Press Start 2P): найчіткіший при 8 px і кратних розмірах.
+pub fn pixel(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("pixel".into()))
+}
+
 /// Малий підпис великими літерами з розрядкою (як у панелях Adobe).
 pub fn caps(text: &str, p: &Pal) -> RichText {
     RichText::new(text.to_uppercase()).font(semibold(10.5)).color(p.text3).extra_letter_spacing(0.8)

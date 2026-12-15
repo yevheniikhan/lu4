@@ -14,11 +14,15 @@ All notable changes to STRILA are documented here. The format follows
   TTS with a voice per speaker, voice-free background) and **Premium** (Gemini 4 Carbon, glossary review pause,
   editor pass, voices designed after the original speakers). Each card shows the estimated cost per minute at
   current and 2027 prices.
-- Workflow view: the planned steps of the chosen scenario with the model of each step, and during a job a live
-  **Progress** panel with the state, percentage and result of every step.
+- Workflow view as an animated flowchart in a retro pixel style (bundled Press Start 2P font, SIL OFL 1.1): numbered
+  blocks with the model, result and status tag of every step, arrows between them, a running border and moving data
+  packets towards the active step, a segmented progress bar; shown for the chosen scenario before the start and as a
+  live **Progress** panel at the top of the page during a job.
 - Glossary of the video's own terms built from the transcript before translation (`glossary_<src>-<tgt>.txt`, profile
   format), used for proofreading and translation; optional pause to review and edit it.
 - Spending limit: once the length is known the job pauses for confirmation if the estimate exceeds the limit.
+- Automatic mode with no human input: the glossary model reviews and fixes the glossary instead of the pause (the
+  draft is kept as `_draft`), and the spending limit becomes a hard stop before any translation or voice-over spend.
 - Voice design for dubbing: Gemini describes each original speaker's voice and Gemini 3.8 TTS creates a matching new
   voice (`voices.txt`); voices are not cloned.
 - Local translation and voice-over through OpenAI-compatible servers, with a server check; works without a Google key.

@@ -547,8 +547,10 @@ chosen scenario with the model of each step.
 
 \* Gemini API prices as of December 2026; Flash and TTS double from 01/01/2027.
 
-While the job runs, **Progress** at the top of the page shows each step: waiting, running (with a percentage),
-waiting for you, done, skipped or failed, with its model and result (segments, terms, cost estimate, voices).
+Steps are shown as a flowchart of numbered blocks with the model, result and status (`[...]` pending, `[RUN]`,
+`[WAIT]` for you, `[OK]`, `[SKIP]`, `[ERR]`) joined by arrows. While the job runs, **Progress** at the top of the page
+animates the active step: a running border, a segmented progress bar with a percentage and data packets moving
+along the arrow towards it. Hovering a block shows the full model and result.
 
 - **Glossary of this video**: terms, names, job titles and acronyms with established translations are taken from
   the transcript (optionally checked with Google Search) and saved as `glossary_en-uk.txt` in the results folder in
@@ -556,6 +558,9 @@ waiting for you, done, skipped or failed, with its model and result (segments, t
 - **Glossary review**: the job waits; click **Open glossary**, fix the translations, save and click **Continue**.
 - **Spending check**: once the length is known, the job asks for confirmation if the estimate exceeds the
   **Spending limit** (USD 1 by default; 0 turns it off).
+- **Automatic mode** (no pauses, no human input): the glossary model reviews and fixes the glossary instead of
+  you (the draft is kept as `glossary_en-uk_draft.txt`), and the spending limit becomes a hard stop before any
+  translation or voice-over spend. It works with every scenario.
 - **Voices designed after the speakers** (Voice design): Gemini describes each speaker's voice in words and Gemini
   3.8 TTS creates a new voice from that description (descriptions in `voices.txt`). The voice is not cloned: Google
   allows replication only with the speaker's own recorded consent.

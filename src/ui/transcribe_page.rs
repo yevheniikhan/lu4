@@ -294,6 +294,8 @@ impl App {
             self.trn_workflow(ui, p, &crate::vtx::plan(&spec));
             ui.add_space(4.0);
         }
+        row(ui, p, "", |ui| ui.checkbox(&mut s.trn_auto_mode, t("vt.auto_mode")));
+        hint(ui, p, t("vt.auto_mode_hint"));
         row(ui, p, t("vt.cost_limit"), |ui| ui.add(egui::Slider::new(&mut s.trn_cost_limit, 0.0..=20.0).step_by(0.5)
             .custom_formatter(|v, _| if v == 0.0 { t("vt.no_limit").to_string() } else { format!("USD {v:.1}") })));
         hint(ui, p, t("vt.cost_limit_hint"));
@@ -376,83 +378,198 @@ impl App {
         ui.add_space(8.0);
     }
 
-    /// Етапи завдання: заплановані (до запуску) або поточні, з моделлю, станом і прогресом.
+    /// Етапи завдання блок-схемою в ретро-піксельному стилі: блоки зі статусом, моделлю й прогресом,
+    /// стрілки між ними; активний етап має «біжучу» рамку, а по стрілці до нього рухаються пакети даних.
     fn trn_workflow(&self, ui: &mut egui::Ui, p: &Pal, steps: &[crate::vtx::Step]) {
         use crate::vtx::StepState;
+        use egui::{pos2, vec2, Color32, Rect, Stroke};
         if steps.is_empty() {
             return;
         }
-        ui.add_space(6.0);
-        let n = steps.len();
-        for (i, st) in steps.iter().enumerate() {
-            let h = if st.state == StepState::Running { 36.0 } else { 25.0 };
-            let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), h), egui::Sense::hover());
-            let painter = ui.painter_at(rect.expand(2.0));
-            let c = egui::pos2(rect.left() + 10.0, rect.top() + 10.0);
-            if i + 1 < n {
-                painter.line_segment([egui::pos2(c.x, c.y + 8.0), egui::pos2(c.x, rect.bottom() + 3.0)],
-                                     egui::Stroke::new(1.5_f32, if st.state == StepState::Done { p.ok } else { p.divider }));
-            }
-            let col = match st.state {
-                StepState::Done => p.ok,
+        let w_all = ui.available_width().floor();
+        let cols = if w_all >= 600.0 { 3 } else if w_all >= 380.0 { 2 } else { 1 };
+        let (gx, gy, bh) = (28.0_f32, 26.0_f32, 60.0_f32);
+        let bw = ((w_all - gx * (cols as f32 - 1.0)) / cols as f32).floor();
+        let rows = steps.len().div_ceil(cols);
+        let (area, _) = ui.allocate_exact_size(vec2(w_all, rows as f32 * bh + (rows as f32 - 1.0) * gy + 4.0), egui::Sense::hover());
+        let painter = ui.painter_at(area.expand(2.0));
+        let time = ui.input(|i| i.time);
+        let animate = steps.iter().any(|s| matches!(s.state, StepState::Running | StepState::Waiting));
+        if animate {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(40));
+        }
+        let colour = |st: StepState| -> Color32 {
+            match st {
                 StepState::Running => p.accent,
                 StepState::Waiting => p.warn,
                 StepState::Failed => p.err,
+                StepState::Done => p.text2,
                 StepState::Pending | StepState::Skipped => p.text3,
+            }
+        };
+        let rect_of = |i: usize| -> Rect {
+            let (r, c) = (i / cols, i % cols);
+            Rect::from_min_size(pos2(area.left() + c as f32 * (bw + gx), area.top() + 2.0 + r as f32 * (bh + gy)).round(), vec2(bw, bh))
+        };
+        // пунктир уздовж відрізка; `phase` зсуває штрихи (анімація)
+        let dashed = |a: egui::Pos2, b: egui::Pos2, st: Stroke, dash: f32, gap: f32, phase: f32| {
+            let len = (b - a).length();
+            if len < 0.5 {
+                return;
+            }
+            let dir = (b - a) / len;
+            let period = dash + gap;
+            let mut t = -(phase.rem_euclid(period));
+            while t < len {
+                let (s0, s1) = (t.max(0.0), (t + dash).min(len));
+                if s1 > s0 {
+                    painter.line_segment([a + dir * s0, a + dir * s1], st);
+                }
+                t += period;
+            }
+        };
+        // з'єднувачі: ламана від блоку i до блоку i+1
+        for i in 0..steps.len().saturating_sub(1) {
+            let (r0, r1) = (rect_of(i), rect_of(i + 1));
+            let pts: Vec<egui::Pos2> = if i / cols == (i + 1) / cols {
+                vec![pos2(r0.right(), r0.center().y), pos2(r1.left(), r1.center().y)]
+            } else {
+                let mid = r0.bottom() + gy / 2.0;
+                vec![pos2(r0.center().x, r0.bottom()), pos2(r0.center().x, mid), pos2(r1.center().x, mid), pos2(r1.center().x, r1.top())]
             };
+            let next = steps[i + 1].state;
+            let active = matches!(next, StepState::Running | StepState::Waiting);
+            let col = if active { colour(next) } else if steps[i].state == StepState::Done { p.text3 } else { p.divider };
+            let st = Stroke::new(1.0_f32, col);
+            for w in pts.windows(2) {
+                if steps[i].state == StepState::Done || active {
+                    painter.line_segment([w[0], w[1]], st);
+                } else {
+                    dashed(w[0], w[1], st, 3.0, 3.0, 0.0);
+                }
+            }
+            // піксельний наконечник стрілки
+            let end = *pts.last().unwrap();
+            let prev = pts[pts.len() - 2];
+            let d = (end - prev).normalized();
+            let n = vec2(-d.y, d.x);
+            for k in 0..4 {
+                let c = end - d * (k as f32 + 1.0);
+                let half = k as f32;
+                painter.rect_filled(Rect::from_center_size(c + n * 0.0, vec2(1.0, 1.0) + n.abs() * (2.0 * half)), 0.0, col);
+            }
+            // пакети даних, що біжать до активного етапу
+            if active {
+                let lens: Vec<f32> = pts.windows(2).map(|w| (w[1] - w[0]).length()).collect();
+                let total: f32 = lens.iter().sum();
+                for k in 0..3 {
+                    let mut t = ((time as f32 * 40.0) + k as f32 * total / 3.0).rem_euclid(total);
+                    for (j, l) in lens.iter().enumerate() {
+                        if t <= *l {
+                            let pnt = pts[j] + (pts[j + 1] - pts[j]).normalized() * t;
+                            painter.rect_filled(Rect::from_center_size(pnt.round(), vec2(3.0, 3.0)), 0.0, col);
+                            break;
+                        }
+                        t -= l;
+                    }
+                }
+            }
+        }
+        // блоки
+        for (i, st) in steps.iter().enumerate() {
+            let r = rect_of(i);
+            let col = colour(st.state);
+            let blink = ((time * 2.0) as i64) % 2 == 0;
+            painter.rect_filled(r, 0.0, p.raised);
             match st.state {
-                StepState::Done => {
-                    painter.circle_filled(c, 7.0, col);
-                    let s = egui::Stroke::new(1.8_f32, p.surface);
-                    painter.line_segment([c + egui::vec2(-3.2, 0.2), c + egui::vec2(-0.8, 2.6)], s);
-                    painter.line_segment([c + egui::vec2(-0.8, 2.6), c + egui::vec2(3.4, -2.4)], s);
-                }
                 StepState::Running => {
-                    painter.circle_stroke(c, 7.0, egui::Stroke::new(1.5_f32, p.divider));
-                    let tt = ui.input(|i| i.time) as f32 * 4.0;
-                    let pts: Vec<egui::Pos2> = (0..=12).map(|k| { let a = tt + k as f32 * 0.35; c + egui::vec2(a.cos(), a.sin()) * 7.0 }).collect();
-                    painter.add(egui::Shape::line(pts, egui::Stroke::new(2.0_f32, col)));
+                    // «біжуча» рамка
+                    let ph = time as f32 * 18.0;
+                    let st2 = Stroke::new(1.0_f32, col);
+                    dashed(r.left_top(), r.right_top(), st2, 5.0, 3.0, -ph);
+                    dashed(r.right_top(), r.right_bottom(), st2, 5.0, 3.0, -ph);
+                    dashed(r.right_bottom(), r.left_bottom(), st2, 5.0, 3.0, -ph);
+                    dashed(r.left_bottom(), r.left_top(), st2, 5.0, 3.0, -ph);
                 }
-                StepState::Waiting => {
-                    painter.circle_filled(c, 7.0, col);
-                    paint_icon(&painter, egui::Rect::from_center_size(c, egui::vec2(9.0, 9.0)), Icon::Pause, p.surface);
+                StepState::Pending | StepState::Skipped => {
+                    let st2 = Stroke::new(1.0_f32, p.divider);
+                    dashed(r.left_top(), r.right_top(), st2, 3.0, 3.0, 0.0);
+                    dashed(r.right_top(), r.right_bottom(), st2, 3.0, 3.0, 0.0);
+                    dashed(r.right_bottom(), r.left_bottom(), st2, 3.0, 3.0, 0.0);
+                    dashed(r.left_bottom(), r.left_top(), st2, 3.0, 3.0, 0.0);
                 }
-                StepState::Failed => {
-                    painter.circle_filled(c, 7.0, col);
-                    let s = egui::Stroke::new(1.8_f32, p.surface);
-                    painter.line_segment([c + egui::vec2(-2.8, -2.8), c + egui::vec2(2.8, 2.8)], s);
-                    painter.line_segment([c + egui::vec2(2.8, -2.8), c + egui::vec2(-2.8, 2.8)], s);
-                }
-                StepState::Skipped => {
-                    painter.circle_stroke(c, 7.0, egui::Stroke::new(1.2_f32, col));
-                    painter.line_segment([c + egui::vec2(-3.0, 0.0), c + egui::vec2(3.0, 0.0)], egui::Stroke::new(1.5_f32, col));
-                }
-                StepState::Pending => {
-                    painter.circle_stroke(c, 7.0, egui::Stroke::new(1.2_f32, col));
+                _ => {
+                    let c = if st.state == StepState::Waiting && !blink { p.divider } else { col };
+                    painter.rect_stroke(r, 0.0, Stroke::new(1.0_f32, c), egui::StrokeKind::Inside);
                 }
             }
-            let x = rect.left() + 26.0;
-            let label_col = if matches!(st.state, StepState::Pending | StepState::Skipped) { p.text2 } else { p.text };
-            let g = painter.layout_no_wrap(t(&format!("wf.{}", st.id)).to_string(), semibold(12.5), label_col);
-            let lw = g.size().x;
-            painter.galley(egui::pos2(x, rect.top() + 3.0), g, label_col);
-            let mut extra = st.detail.clone();
-            if !st.note.is_empty() {
-                extra = format!("{extra} · {}", st.note);
+            // піксельні «заклепки» в кутах
+            for c in [r.left_top(), r.right_top() - vec2(3.0, 0.0), r.left_bottom() - vec2(0.0, 3.0), r.right_bottom() - vec2(3.0, 3.0)] {
+                painter.rect_filled(Rect::from_min_size(c, vec2(3.0, 3.0)), 0.0, if matches!(st.state, StepState::Pending | StepState::Skipped) { p.divider } else { col });
             }
-            if st.state == StepState::Skipped {
-                extra = t("wf.skipped").to_string();
+            let tag = match st.state {
+                StepState::Done => "OK",
+                StepState::Running => "RUN",
+                StepState::Waiting => "WAIT",
+                StepState::Failed => "ERR",
+                StepState::Skipped => "SKIP",
+                StepState::Pending => "...",
+            };
+            let x = r.left() + 8.0;
+            let mut y = r.top() + 8.0;
+            let num = format!("{:02}", i + 1);
+            let g = painter.layout_no_wrap(num, pixel(8.0), p.text3);
+            let nw = g.size().x;
+            painter.galley(pos2(x, y), g, p.text3);
+            let tag_col = if st.state == StepState::Waiting && !blink { p.text3 } else { col };
+            let tag_g = painter.layout_no_wrap(format!("[{tag}]"), pixel(8.0), tag_col);
+            let tw = tag_g.size().x;
+            painter.galley(pos2(r.right() - 8.0 - tw, r.bottom() - 16.0), tag_g, tag_col);
+            let title_col = if matches!(st.state, StepState::Pending | StepState::Skipped) { p.text2 } else { p.text };
+            let max_title = (r.width() - 16.0 - nw - 8.0 - 10.0).max(20.0);
+            let mut title = t(&format!("wf.{}", st.id)).to_uppercase();
+            let mut g = painter.layout_no_wrap(title.clone(), pixel(8.0), title_col);
+            while g.size().x > max_title && title.chars().count() > 3 {
+                title = title.chars().take(title.chars().count() - 2).collect::<String>() + ".";
+                g = painter.layout_no_wrap(title.clone(), pixel(8.0), title_col);
             }
-            painter.text(egui::pos2(x + lw + 8.0, rect.top() + 4.0), egui::Align2::LEFT_TOP, extra, ui_font(11.5), p.text3);
+            let title_w = g.size().x;
+            painter.galley(pos2(x + nw + 8.0, y), g, title_col);
+            if st.state == StepState::Running && blink {
+                painter.rect_filled(Rect::from_min_size(pos2(x + nw + 10.0 + title_w, y), vec2(6.0, 8.0)), 0.0, col);
+            }
+            y += 16.0;
+            // модель або рушій
+            let fit = |text: &str, font: egui::FontId, maxw: f32| -> String {
+                let mut s = text.to_string();
+                while painter.layout_no_wrap(s.clone(), font.clone(), p.text3).size().x > maxw && s.chars().count() > 2 {
+                    s = s.chars().take(s.chars().count() - 2).collect::<String>() + "…";
+                }
+                s
+            };
+            let inner = r.width() - 16.0;
+            painter.text(pos2(x, y), egui::Align2::LEFT_TOP, fit(&st.detail, mono(10.5), inner), mono(10.5), p.text3);
+            y += 16.0;
+            let inner = inner - tw - 8.0;
             if st.state == StepState::Running {
-                let bar = egui::Rect::from_min_size(egui::pos2(x, rect.top() + 24.0), egui::vec2((rect.right() - 42.0 - x).max(40.0), 4.0));
-                painter.rect_filled(bar, 2.0, p.meter_off);
+                // сегментований індикатор
+                let n = ((inner - 36.0) / 6.0).floor().max(4.0) as usize;
+                let filled = (st.progress * n as f32).round() as usize;
+                for k in 0..n {
+                    let on = k < filled || (k == filled && blink && st.progress < 1.0);
+                    painter.rect_filled(Rect::from_min_size(pos2(x + k as f32 * 6.0, y + 2.0), vec2(4.0, 6.0)), 0.0, if on { col } else { p.divider });
+                }
                 if st.progress > 0.0 {
-                    painter.rect_filled(egui::Rect::from_min_size(bar.min, egui::vec2(bar.width() * st.progress, 4.0)), 2.0, col);
-                    painter.text(egui::pos2(bar.right() + 4.0, bar.center().y), egui::Align2::LEFT_CENTER,
-                                 format!("{:.0}%", st.progress * 100.0), ui_font(10.5), p.text3);
+                    painter.text(pos2(x + n as f32 * 6.0 + 4.0, y + 1.0), egui::Align2::LEFT_TOP, format!("{:.0}%", st.progress * 100.0), pixel(8.0), col);
+                }
+            } else {
+                let note = if st.state == StepState::Skipped { t("wf.skipped").to_string() } else { st.note.clone() };
+                if !note.is_empty() {
+                    painter.text(pos2(x, y), egui::Align2::LEFT_TOP, fit(&note, mono(10.5), inner), mono(10.5), if st.state == StepState::Done { p.text2 } else { p.text3 });
                 }
             }
+            let resp = ui.interact(r, ui.id().with(("wf-step", i)), egui::Sense::hover());
+            resp.on_hover_text(format!("{}\n{}{}", t(&format!("wf.{}", st.id)), st.detail, if st.note.is_empty() { String::new() } else { format!("\n{}", st.note) }));
         }
     }
 
@@ -721,6 +838,7 @@ impl App {
             local_llm_model: s.local_llm_model.trim().to_string(),
             cost_limit: if s.trn_dub || s.trn_translate { s.trn_cost_limit as f64 } else { 0.0 },
             cost_per_min: crate::vtx::estimate_today(s),
+            auto_mode: s.trn_auto_mode,
         })
     }
 

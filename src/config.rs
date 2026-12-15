@@ -157,6 +157,8 @@ pub struct Settings {
     pub local_tts_voice: String,
     /// межа вартості перекладу відео (USD), понад яку завдання чекає на підтвердження; 0 = не питати
     pub trn_cost_limit: f32,
+    /// автоматичний режим перекладу відео: без зупинок; глосарій перевіряє модель, межа витрат зупиняє завдання
+    pub trn_auto_mode: bool,
     /// ключ API лише на час роботи програми (не зберігається на диску й у сховищі Windows)
     pub key_session_only: bool,
     // трансляція субтитрів через MQTT
@@ -366,6 +368,7 @@ impl Default for Settings {
             local_tts_model: "zonos3".into(),
             local_tts_voice: String::new(),
             trn_cost_limit: 1.0,
+            trn_auto_mode: false,
             key_session_only: false,
             mqtt_enabled: false,
             mqtt_host: String::new(),

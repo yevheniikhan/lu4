@@ -137,6 +137,11 @@ pub fn install(ctx: &egui::Context) -> LoadedFonts {
         m.extend(defs.families.get(&FontFamily::Monospace).cloned().unwrap_or_default());
         defs.families.insert(FontFamily::Monospace, m);
     }
+    // піксельний шрифт для схеми етапів (Press Start 2P, SIL OFL 1.1, кирилиця включно)
+    defs.font_data.insert("pixel:main".into(), Arc::new(FontData::from_static(include_bytes!("../../assets/fonts/PressStart2P-Regular.ttf"))));
+    let mut px = vec!["pixel:main".to_string()];
+    px.extend(defs.families.get(&FontFamily::Monospace).cloned().unwrap_or_default());
+    defs.families.insert(FontFamily::Name("pixel".into()), px);
     if names.is_empty() {
         names.push("Default".into());
         defs.families.insert(FontFamily::Name("Default".into()), default_prop.clone());

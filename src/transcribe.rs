@@ -239,6 +239,8 @@ pub struct JobSpec {
     pub cost_limit: f64,
     /// оцінка вартості хвилини (USD) для перевірки межі
     pub cost_per_min: f64,
+    /// без участі людини: замість паузи глосарій перевіряє модель, а перевищення межі витрат зупиняє завдання
+    pub auto_mode: bool,
 }
 
 impl Default for JobSpec {
@@ -253,7 +255,7 @@ impl Default for JobSpec {
             whisper_model: crate::whisper::DEFAULT_MODEL.into(), meeting: false, folder: None,
             auto_glossary: false, gloss_model: "gemini-4-hydrogen".into(), gloss_search: false, gloss_pause: false,
             translate_engine: "gemini".into(), local_llm_url: String::new(), local_llm_model: String::new(),
-            cost_limit: 0.0, cost_per_min: 0.0,
+            cost_limit: 0.0, cost_per_min: 0.0, auto_mode: false,
         }
     }
 }
@@ -678,7 +680,29 @@ fn run(spec: &JobSpec, key: &str, ctx: &Ctx) -> Result<(), String> {
                 ctx.files(vec![path.clone()]);
                 ctx.step("glossary", crate::vtx::StepState::Done);
                 ctx.step_note("glossary", tf("wf.terms", &[&n]));
-                if spec.gloss_pause {
+                if spec.auto_mode {
+                    // автоматична перевірка глосарія моделлю замість людини
+                    ctx.check()?;
+                    ctx.step("review", crate::vtx::StepState::Running);
+                    ctx.stage(t("wf.st_ai_review").into(), 0.72);
+                    let current = std::fs::read_to_string(&path).unwrap_or_default();
+                    match refine::review_glossary(&client, &spec.gloss_model, &current, &transcript.plain_text(), &src_lang, &spec.target_lang) {
+                        Ok((fixed, changed, used)) => {
+                            ctx.tokens(used.0, used.1);
+                            if changed > 0 {
+                                let _ = std::fs::write(folder.join(format!("glossary_{src_lang}-{}_draft.txt", spec.target_lang)), &current);
+                                std::fs::write(&path, fixed).map_err(|e| e.to_string())?;
+                            }
+                            ctx.step_note("review", tf("wf.ai_fixed", &[&changed]));
+                            ctx.step("review", crate::vtx::StepState::Done);
+                        }
+                        Err(e) => {
+                            ctx.check()?;
+                            ctx.note(tf("wf.ai_review_failed", &[&e]));
+                            ctx.step("review", crate::vtx::StepState::Failed);
+                        }
+                    }
+                } else if spec.gloss_pause {
                     ctx.stage(t("wf.st_review").into(), 0.72);
                     ctx.note(t("wf.review_note").into());
                     ctx.wait("review", Some(path.clone()))?;
@@ -708,7 +732,10 @@ fn run(spec: &JobSpec, key: &str, ctx: &Ctx) -> Result<(), String> {
         let est = spec.cost_per_min * transcript.duration_s / 60.0;
         ctx.st.lock().unwrap().cost_estimate = est;
         ctx.step_note("cost", format!("≈ USD {est:.2}"));
-        if est > spec.cost_limit {
+        if est > spec.cost_limit && spec.auto_mode {
+            ctx.step("cost", crate::vtx::StepState::Failed);
+            return Err(tf("wf.cost_stop", &[&format!("{est:.2}"), &format!("{:.2}", spec.cost_limit)]));
+        } else if est > spec.cost_limit {
             ctx.stage(tf("wf.st_cost", &[&format!("{est:.2}"), &format!("{:.2}", spec.cost_limit)]), 0.73);
             ctx.wait("cost", None)?;
         } else {

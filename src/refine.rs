@@ -288,6 +288,34 @@ Translate section names into the output language.",
     Ok((md, (r.tokens_in, r.tokens_out)))
 }
 
+/// Автоматична перевірка глосарія моделлю (режим без участі людини): звіряє переклади з транскриптом
+/// і усталеною термінологією, виправляє помилки, прибирає зайве. Повертає новий файл у тому самому форматі
+/// і кількість змінених рядків; якщо відповідь не схожа на глосарій, лишає файл як є.
+pub fn review_glossary(client: &Client, model: &str, glossary: &str, sample: &str, src: &str, tgt: &str)
+                       -> Result<(String, usize, (u64, u64)), String> {
+    let ln = |c: &str| crate::dub::lang_name(c);
+    let s: String = sample.chars().take(200_000).collect();
+    let user = format!("You review a bilingual {} → {} glossary built from the transcript below, before it is used to translate and \
+voice the video. Fix wrong or unidiomatic translations, wrong official names, inconsistent forms and acronyms that must stay \
+untranslated; remove entries that are not real terms or do not occur in the text. Keep the exact file format: comment lines \
+starting with #, the section header line in square brackets, one entry per line as `source = target`, or the source alone \
+when it must stay unchanged. Return ONLY the full corrected file, no explanations.\n\n<glossary>\n{}\n</glossary>\n\n<transcript>\n{s}\n</transcript>",
+        ln(src), ln(tgt), glossary.trim());
+    let r = client.generate(model, "You are a senior terminologist and editor for professional interpreters.", &user, false, "medium")
+        .map_err(|e| e.to_string())?;
+    let out = r.text.trim().trim_start_matches("```text").trim_start_matches("```").trim_end_matches("```").trim().to_string();
+    let entries = |t: &str| -> Vec<String> {
+        t.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#') && !l.starts_with('[')).map(String::from).collect()
+    };
+    let (old, new) = (entries(glossary), entries(&out));
+    // захист від зламаної відповіді: потрібен заголовок розділу й не менше третини записів
+    if !out.lines().any(|l| l.trim_start().starts_with("[glossary")) || new.len() * 3 < old.len() {
+        return Ok((glossary.to_string(), 0, (r.tokens_in, r.tokens_out)));
+    }
+    let changed = new.iter().filter(|l| !old.contains(l)).count() + old.iter().filter(|l| !new.contains(l)).count();
+    Ok((format!("{out}\n"), changed, (r.tokens_in, r.tokens_out)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

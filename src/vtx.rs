@@ -215,12 +215,14 @@ pub fn plan(spec: &JobSpec) -> Vec<Step> {
     let tr = spec.translate || spec.dub;
     if tr && spec.auto_glossary {
         v.push(step("glossary", if spec.gloss_search { format!("{} + Google Search", spec.gloss_model) } else { spec.gloss_model.clone() }));
-        if spec.gloss_pause {
+        if spec.auto_mode {
+            v.push(step("review", format!("{} · {}", spec.gloss_model, t("wf.auto"))));
+        } else if spec.gloss_pause {
             v.push(step("review", t("wf.you")));
         }
     }
     if spec.cost_limit > 0.0 && tr && media {
-        v.push(step("cost", format!("≤ USD {:.2}", spec.cost_limit)));
+        v.push(step("cost", if spec.auto_mode { format!("≤ USD {:.2} · {}", spec.cost_limit, t("wf.autostop")) } else { format!("≤ USD {:.2}", spec.cost_limit) }));
     }
     if spec.proofread {
         v.push(step("proofread", if spec.search { format!("{} + Google Search", spec.text_model) } else { spec.text_model.clone() }));
@@ -417,6 +419,13 @@ pub(crate) mod tests {
         spec.source = Source::File("a.mp4".into());
         let ids: Vec<&str> = plan(&spec).iter().map(|s| s.id).collect();
         assert_eq!(ids, ["asr", "cost", "translate", "tts", "background", "mux"]);
+        // автоматичний режим: перевірку глосарія робить модель, межа витрат стає автостопом
+        spec.auto_glossary = true;
+        spec.auto_mode = true;
+        let p = plan(&spec);
+        let review = p.iter().find(|s| s.id == "review").unwrap();
+        assert!(review.detail.starts_with("m · "), "{}", review.detail);
+        assert!(p.iter().find(|s| s.id == "cost").unwrap().detail.contains("USD 2.00 · "));
     }
 
     #[test]
