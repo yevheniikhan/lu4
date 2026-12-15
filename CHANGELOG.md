@@ -5,6 +5,33 @@ All notable changes to STRILA are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.7.0-beta] - 2026-12-15
+
+### Added
+- Video translation scenarios on the Transcription page, from free to premium: **Local** (Whisper, TranslateGemma
+  via Ollama or llama.cpp, a local `/v1/audio/speech` server such as ZONOS3-Mini), **Economy** (Gemini Transcribe,
+  Gemini 3.5 Flash-Lite, 3.8 Flash-Lite TTS), **Standard** (speakers, Gemini 4 Hydrogen with Google Search, 3.8 Flash
+  TTS with a voice per speaker, voice-free background) and **Premium** (Gemini 4 Carbon, glossary review pause,
+  editor pass, voices designed after the original speakers). Each card shows the estimated cost per minute at
+  current and 2027 prices.
+- Workflow view: the planned steps of the chosen scenario with the model of each step, and during a job a live
+  **Progress** panel with the state, percentage and result of every step.
+- Glossary of the video's own terms built from the transcript before translation (`glossary_<src>-<tgt>.txt`, profile
+  format), used for proofreading and translation; optional pause to review and edit it.
+- Spending limit: once the length is known the job pauses for confirmation if the estimate exceeds the limit.
+- Voice design for dubbing: Gemini describes each original speaker's voice and Gemini 3.8 TTS creates a matching new
+  voice (`voices.txt`); voices are not cloned.
+- Local translation and voice-over through OpenAI-compatible servers, with a server check; works without a Google key.
+- Gemini 3.5 Flash-Lite and 3.8 Flash in the text model lists.
+- API key security: the key's location and fingerprint, key check, removal, "don't store the key" (memory only),
+  links to restrict the key and set budget alerts.
+
+### Changed
+- The fallback secrets file is encrypted with Windows DPAPI; old plain entries move to Credential Manager or are
+  encrypted on first read.
+- Key environment variables are no longer inherited by yt-dlp, ffmpeg, the installer or local servers; the Google
+  key is never sent to local servers, and remote plain-http server addresses trigger a warning.
+
 ## [0.6.2-beta] - 2026-12-14
 
 ### Added

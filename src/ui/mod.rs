@@ -66,6 +66,12 @@ pub struct App {
     gloss_result: Arc<std::sync::Mutex<Option<String>>>,
     /// результат кнопки «Перевірити приглушення»
     duck_test: Arc<std::sync::Mutex<Option<String>>>,
+    /// результат перевірки ключа API
+    key_check: Arc<std::sync::Mutex<Option<String>>>,
+    /// перелік моделей і голосів локальних серверів
+    local_probe: Arc<std::sync::Mutex<Option<String>>>,
+    /// останній стан «ключ лише на сеанс», щоб переносити ключ між пам'яттю й сховищем
+    key_session_prev: bool,
 }
 
 /// Піктограма вікна й панелі задач: білий квадрат із чорним знаком «еквалайзер» і тонкою сірою рамкою,
@@ -116,8 +122,9 @@ impl App {
             trn_job: Default::default(), tool_msg: Default::default(), tool_busy: Default::default(), tool_versions: None,
             wh_catalog: Default::default(), dl_cancel: Default::default(), purge_confirm: false, upd: Default::default(),
             gloss_from_text: false, gloss_result: Default::default(), duck_test: Default::default(),
-            mqtt_password,
+            mqtt_password, key_check: Default::default(), local_probe: Default::default(), key_session_prev: false,
         };
+        app.key_session_prev = app.sh.settings.lock().unwrap().key_session_only;
         app.refresh_devices();
         app.demo_from_env();
         {
@@ -140,6 +147,40 @@ impl App {
         }
         if std::env::var("STRILA_DEMO").is_err() {
             return;
+        }
+        if let Ok(mode) = std::env::var("STRILA_DEMO_WF") {
+            let run = mode == "run";
+            // знімок воркфлоу перекладу відео під час паузи для перевірки глосарія
+            let settings = self.sh.settings.lock().unwrap().clone();
+            if let Ok(spec) = self.trn_spec(&settings) {
+                use crate::vtx::StepState;
+                let mut steps = crate::vtx::plan(&spec);
+                for st in steps.iter_mut() {
+                    (st.state, st.note) = match st.id {
+                        "download" => (StepState::Done, "182 MB".into()),
+                        "asr" => (StepState::Done, crate::i18n::tf("wf.segments", &[&214, &"18:42"])),
+                        "glossary" => (StepState::Done, crate::i18n::tf("wf.terms", &[&63])),
+                        "review" => (if run { StepState::Done } else { StepState::Waiting }, String::new()),
+                        "cost" if run => (StepState::Done, "≈ USD 1.68".into()),
+                        "proofread" if run => (StepState::Done, String::new()),
+                        "translate" if run => (StepState::Running, String::new()),
+                        _ => (StepState::Pending, String::new()),
+                    };
+                }
+                if run {
+                    if let Some(st) = steps.iter_mut().find(|s| s.id == "translate") { st.progress = 0.4; }
+                }
+                let mut g = self.trn_job.state.lock().unwrap();
+                g.steps = steps;
+                g.progress = if run { 0.87 } else { 0.72 };
+                if run {
+                    g.stage = crate::i18n::tf("trn.st_translate_n", &[&"EN", &"UK", &4, &10]);
+                } else {
+                    g.stage = t("wf.st_review").into();
+                    g.waiting = Some("review".into());
+                    g.waiting_file = Some(std::path::PathBuf::from("glossary_en-uk.txt"));
+                }
+            }
         }
         if std::env::var("STRILA_STRESS").is_ok() {
             // імітація потоку подій живої сесії (для пошуку проблем із вікнами)
@@ -253,11 +294,13 @@ impl App {
     }
 
     fn save(&mut self) {
-        if self.gemini_key.trim() != self.sh.secrets.get(GEMINI_KEY) {
-            self.sh.secrets.set(GEMINI_KEY, &self.gemini_key);
-        }
-        if self.vertex_key.trim() != self.sh.secrets.get(VERTEX_KEY) {
-            self.sh.secrets.set(VERTEX_KEY, &self.vertex_key);
+        let session = self.sh.settings.lock().unwrap().key_session_only;
+        let mode_changed = session != self.key_session_prev;
+        self.key_session_prev = session;
+        for (name, value) in [(GEMINI_KEY, self.gemini_key.clone()), (VERTEX_KEY, self.vertex_key.clone())] {
+            if mode_changed || value.trim() != self.sh.secrets.get(name) {
+                if session { self.sh.secrets.set_session(name, &value) } else { self.sh.secrets.set(name, &value) }
+            }
         }
         self.sh.save_settings();
     }
@@ -711,6 +754,7 @@ impl App {
                 row(ui, p, "", |ui| {
                     if button(ui, p, Some(Icon::External), t("conn.get_key"), 0, 0.0, 26.0).clicked() { let _ = open::that("https://aistudio.google.com/apikey"); }
                 });
+                self.key_security(ui, p, &mut s);
                 hint(ui, p, t("conn.billing_hint"));
                 ui.add_space(8.0);
             }
@@ -1652,4 +1696,63 @@ fn pct_slider(ui: &mut egui::Ui, p: &Pal, v: &mut f32, min: f32, max: f32) -> eg
     let txt = if *v <= 1e-3 { "0%".to_string() } else { format!("{:.0}% · {db:+.0} dB", *v * 100.0) };
     ui.label(RichText::new(txt).font(mono(11.5)).color(p.text3));
     r
+}
+
+// ================================================================ безпека ключів
+impl App {
+    /// Де зберігається ключ, перевірка, режим «лише на сеанс», видалення й поради з обмеження ключа.
+    fn key_security(&mut self, ui: &mut egui::Ui, p: &Pal, s: &mut crate::config::Settings) {
+        use crate::secrets::Store;
+        ui.add_space(4.0);
+        let key = self.gemini_key.trim().to_string();
+        let stored = self.sh.secrets.get(GEMINI_KEY);
+        let store = if key.is_empty() { Store::None } else if key != stored { Store::None } else { self.sh.secrets.store(GEMINI_KEY) };
+        let place = match store {
+            Store::Keyring => t("sec.st_keyring"),
+            Store::Encrypted => t("sec.st_encrypted"),
+            Store::PlainFile => t("sec.st_plain"),
+            Store::Env => t("sec.st_env"),
+            Store::Session => t("sec.st_session"),
+            Store::None => if key.is_empty() { t("sec.st_none") } else { t("sec.st_unsaved") },
+        };
+        let colour = match store { Store::PlainFile => p.warn, Store::None if key.is_empty() => p.text3, _ => p.text2 };
+        row(ui, p, t("sec.status"), |ui| {
+            if !key.is_empty() {
+                ui.label(RichText::new(crate::secrets::fingerprint(&key)).font(mono(12.0)).color(p.text));
+            }
+            ui.label(RichText::new(place).font(ui_font(12.0)).color(colour));
+        });
+        if !key.is_empty() && !crate::secrets::looks_like_key(&key) {
+            hint(ui, p, t("sec.bad_format"));
+        }
+        row(ui, p, "", |ui| ui.checkbox(&mut s.key_session_only, t("sec.session_only")));
+        ui.horizontal_wrapped(|ui| {
+            if ui.add_enabled(!key.is_empty(), egui::Button::new(t("sec.check"))).clicked() {
+                let (k, out) = (key.clone(), self.key_check.clone());
+                *out.lock().unwrap() = Some(t("sec.checking").into());
+                std::thread::spawn(move || {
+                    let r = crate::genai::Client::new(&k).check_key();
+                    *out.lock().unwrap() = Some(match r {
+                        Ok(n) => tf("sec.check_ok", &[&n]),
+                        Err(e) => tf("sec.check_fail", &[&e]),
+                    });
+                });
+            }
+            if ui.add_enabled(!key.is_empty() || store != Store::None, egui::Button::new(t("sec.forget"))).clicked() {
+                self.sh.secrets.forget(GEMINI_KEY);
+                self.gemini_key.clear();
+                *self.key_check.lock().unwrap() = Some(t("sec.forgotten").into());
+            }
+            if button(ui, p, Some(Icon::External), t("sec.restrict"), 0, 0.0, 24.0).clicked() {
+                let _ = open::that("https://console.cloud.google.com/apis/credentials");
+            }
+            if button(ui, p, Some(Icon::External), t("sec.budget"), 0, 0.0, 24.0).clicked() {
+                let _ = open::that("https://console.cloud.google.com/billing/budgets");
+            }
+        });
+        if let Some(m) = self.key_check.lock().unwrap().clone() {
+            hint(ui, p, &m);
+        }
+        hint(ui, p, t("sec.hint"));
+    }
 }

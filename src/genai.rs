@@ -8,10 +8,20 @@ use std::time::Duration;
 
 pub const BASE: &str = "https://generativelanguage.googleapis.com";
 pub const TRANSCRIBE_MODEL: &str = "gemini-transcribe-1";
-pub const TEXT_MODELS: &[&str] = &["gemini-4-hydrogen", "gemini-4-neon", "gemini-4-carbon"];
+pub const TEXT_MODELS: &[&str] = &["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-4-hydrogen", "gemini-4-neon", "gemini-4-carbon"];
 pub const TTS_MODELS: &[&str] = &["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"];
 /// Частота дискретизації відповіді TTS (WAV 24 кГц моно 16 біт).
 pub const TTS_RATE: u32 = 24_000;
+
+/// Ідентифікатор голосу з відповіді `voices.create`: `id`, `name` («voices/voice_…») або вкладений `voice`.
+pub fn voice_id(v: &Value) -> Option<String> {
+    for c in [&v["id"], &v["name"], &v["voice"]["id"], &v["voice"]["name"], &v["voice_key"], &v["voiceKey"]] {
+        if let Some(s) = c.as_str().filter(|s| !s.is_empty()) {
+            return Some(s.rsplit('/').next().unwrap_or(s).to_string());
+        }
+    }
+    None
+}
 
 /// Аудіо з відповіді TTS: WAV (типово) або сирий PCM16 24 кГц.
 pub fn decode_tts_audio(mime: &str, bytes: &[u8]) -> Result<Vec<i16>, String> {
@@ -343,6 +353,47 @@ impl Client {
             return Err(ApiError::net(format!("no audio ({})", v["candidates"][0]["finishReason"].as_str().unwrap_or("empty"))));
         }
         Ok(pcm)
+    }
+
+    /// Перевірка ключа: перелік доступних моделей (ключ лише в заголовку). Повертає їхню кількість.
+    pub fn check_key(&self) -> R<usize> {
+        let v: Value = self.agent.get(&format!("{BASE}/v1beta/models?pageSize=200")).set("x-goog-api-key", &self.key)
+            .call().map_err(Self::err)?.into_json().map_err(ApiError::net)?;
+        Ok(v["models"].as_array().map(|a| a.len()).unwrap_or(0))
+    }
+
+    /// Генерація тексту з вкладеним файлом (аудіо чи відео з Files API).
+    pub fn generate_with_file(&self, model: &str, system: &str, user: &str, file: &GFile) -> R<GenOut> {
+        let url = format!("{BASE}/v1beta/models/{model}:generateContent");
+        let mut body = json!({
+            "contents": [{"role": "user", "parts": [{"fileData": {"fileUri": file.uri, "mimeType": file.mime}}, {"text": user}]}],
+            "generationConfig": {"temperature": 0.2}
+        });
+        if !system.is_empty() {
+            body["systemInstruction"] = json!({"parts": [{"text": system}]});
+        }
+        let out = parse_generation(&self.post_json(&url, &body)?);
+        if out.text.trim().is_empty() {
+            return Err(ApiError::net("empty response"));
+        }
+        Ok(out)
+    }
+
+    /// Голос за описом (Voice design, Gemini 3.8 TTS). Без зберігання: ключ голосу діє 7 днів.
+    /// Повертає ідентифікатор, який передається замість назви готового голосу.
+    pub fn create_voice(&self, tts_model: &str, name: &str, description: &str, language: &str) -> R<String> {
+        let body = json!({
+            "store": false,
+            "voice": {
+                "model": tts_model,
+                "type": "prompted",
+                "display_name": name,
+                "language_code": language,
+                "prompted": {"input": description}
+            }
+        });
+        let v = self.post_json(&format!("{BASE}/v1beta/voices"), &body)?;
+        voice_id(&v).ok_or_else(|| ApiError::net("no voice id in response"))
     }
 
     /// Генерація тексту. `search` вмикає Google Search; якщо модель його не підтримує, повторює без нього.

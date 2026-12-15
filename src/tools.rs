@@ -44,8 +44,11 @@ pub fn find(tool: Tool) -> Option<PathBuf> {
 
 /// Команда без вікна консолі на Windows.
 pub fn command(exe: &Path) -> Command {
-    #[allow(unused_mut)]
     let mut c = Command::new(exe);
+    // ключі API не потрібні жодному зовнішньому інструменту
+    for v in crate::secrets::KEY_ENV_VARS {
+        c.env_remove(v);
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

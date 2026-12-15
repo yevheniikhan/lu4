@@ -123,6 +123,19 @@ Open **Connection** on the rail. It opens automatically on first launch.
    the data you send to improve its models.
 3. Paste the key into **API key** and click **Test connection**.
 
+**Key security.** Below the field STRILA shows where the key lives (a fingerprint such as `AIza…9xQk`):
+
+- in **Windows Credential Manager**, bound to your Windows account (default);
+- in a file **encrypted with DPAPI** if the credential store is unavailable (only the same user on the same computer
+  can decrypt it). Old unencrypted entries are migrated automatically;
+- in the `GEMINI_API_KEY` environment variable;
+- **in memory only** until the app closes, with "Don't store the key" ticked (stored copies are deleted).
+
+Buttons: **Check key** (lists models), **Remove key** (from the app, the store and the file), **Restrict key** and
+**Budget alerts** (Google Cloud console). Use a separate key for STRILA, restricted to the Generative Language API,
+with a budget and alerts. The key is sent only in Google request headers, masked in logs and never passed to
+yt-dlp, ffmpeg, the installer or local servers. If it may have leaked, delete it in Google AI Studio and create a new one.
+
 ### 4.2. Google Cloud Agent Platform (Vertex AI)
 
 Google has renamed Vertex AI to **Gemini Enterprise Agent Platform**. This route suits you if you have Google
@@ -518,6 +531,42 @@ Recognition follows the Transcription page settings: Gemini or Whisper on this c
 labelled "Others" and "Me" by channel. Without a Gemini key you get only the Whisper transcript, no summary. Meeting
 recording is independent of translation; both can run at once. Tell participants the meeting is being recorded.
 
+## 12b. Translating a video (YouTube or a file)
+
+On the **Transcription** page choose a file or paste a link, then pick a scenario under **Video translation:
+scenario**. Clicking a card turns on translation and voice-over and sets every step; any option can then be changed
+(the scenario shows as "custom setup"). The cards show the estimated cost per minute; below them, the steps of the
+chosen scenario with the model of each step.
+
+| Scenario | Recognition | Glossary | Translation | Voice | Background | ≈ USD/min* |
+|---|---|---|---|---|---|---|
+| Local | Whisper large-v3-turbo | profile | TranslateGemma 12B (Ollama / llama.cpp) | local server (e.g. ZONOS3-Mini) | HT-Demucs | 0 |
+| Economy | Gemini Transcribe | Gemini 3.5 Flash-Lite | Gemini 3.5 Flash-Lite | Gemini 3.8 Flash-Lite TTS, one voice | ducked original | 0.015 |
+| Standard | Gemini Transcribe, speakers | Gemini 4 Hydrogen + Google Search | Gemini 4 Hydrogen (+ proofreading) | Gemini 3.8 Flash TTS, a voice per speaker | HT-Demucs | 0.03 |
+| Premium | Gemini Transcribe, speakers | Gemini 4 Carbon + Search, **review pause** | Gemini 4 Carbon + editor pass | Gemini 3.8 Flash TTS, **voices designed after the speakers** | HT-Demucs | 0.09 |
+
+\* Gemini API prices as of December 2026; Flash and TTS double from 01/01/2027.
+
+While the job runs, **Progress** at the top of the page shows each step: waiting, running (with a percentage),
+waiting for you, done, skipped or failed, with its model and result (segments, terms, cost estimate, voices).
+
+- **Glossary of this video**: terms, names, job titles and acronyms with established translations are taken from
+  the transcript (optionally checked with Google Search) and saved as `glossary_en-uk.txt` in the results folder in
+  profile format. Its terms feed proofreading and translation along with the profile.
+- **Glossary review**: the job waits; click **Open glossary**, fix the translations, save and click **Continue**.
+- **Spending check**: once the length is known, the job asks for confirmation if the estimate exceeds the
+  **Spending limit** (USD 1 by default; 0 turns it off).
+- **Voices designed after the speakers** (Voice design): Gemini describes each speaker's voice in words and Gemini
+  3.8 TTS creates a new voice from that description (descriptions in `voices.txt`). The voice is not cloned: Google
+  allows replication only with the speaker's own recorded consent.
+- **Local engines**: any OpenAI-compatible server. Translation: `ollama pull translategemma:12b`, address
+  `http://localhost:11434/v1`. Voice: `/v1/audio/speech`, e.g. ZONOS3-Mini at `http://127.0.0.1:1919/v1`, model
+  `zonos3`. **Check server** lists models and voices. The Google key is never sent to local servers; STRILA warns
+  when an address is neither on this computer nor https.
+
+The result is `<title>_uk.mp4` (or `.mkv`) with the translated track first, the original second and translated
+subtitles; the video is not re-encoded. See also [transcription.md](../uk/transcription.md) (Ukrainian).
+
 ## 13. Log and diagnostic report
 
 **Log** shows technical events: connections, rotations, server errors.
@@ -584,4 +633,7 @@ The key can also come from the `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) environmen
   Google may use data to improve its models; on the paid tier and on Agent Platform it does not (see Google's terms).
 - STRILA has no servers of its own, no analytics and no telemetry.
 - Dialogues and recordings stay on your computer.
+- API keys live in Windows Credential Manager or a DPAPI-encrypted file, or in memory only (see 4.1); they are masked
+  in logs and never passed to other programs or local servers.
+- Video translation has a spending limit: the job pauses for confirmation when the estimate exceeds it.
 - Tell participants and get their consent before recording audio or translating a conversation.

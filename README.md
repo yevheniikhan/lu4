@@ -16,7 +16,7 @@ Gemini Live Translate; STRILA бере звук, передає його мод�
 
 Анімація вище коротко показує роботу програми; є також [версія MP4](docs/media/strila-overview.mp4) у кращій якості.
 
-Поточна версія 0.6.2 beta. Програма в тестуванні, тож інтерфейс і формат налаштувань ще змінюються.
+Поточна версія 0.7.0 beta. Програма в тестуванні, тож інтерфейс і формат налаштувань ще змінюються.
 
 ## Як це працює
 
@@ -86,6 +86,14 @@ Gemini Transcribe 1 розшифровує запис із мітками час
 Запис можна перекласти й озвучити: нова доріжка накладається на відео, а під нею лишається фон без голосу
 оригіналу, який відокремлює модель HT-Demucs. Глосарій термінів можна задати самому або зібрати пошуком Google.
 
+Для перекладу відео є чотири сценарії, від безкоштовного до преміум: «Локально» (Whisper, TranslateGemma через
+Ollama чи llama.cpp, локальний сервер озвучки), «Економ» (Gemini 3.5 Flash-Lite і 3.8 Flash-Lite TTS, ≈ USD 0.015
+за хвилину), «Стандарт» (мовці, Gemini 4 Hydrogen з пошуком Google, голос на мовця) і «Преміум» (Gemini 4 Carbon,
+перевірка глосарія перед перекладом, другий прохід редактора, нові голоси за описом голосів мовців оригіналу).
+Перед перекладом з транскрипту складається глосарій термінів саме цього відео. Етапи обраного сценарію видно з
+моделлю кожного етапу, а під час роботи кожен етап показує свій стан і прогрес. Межа витрат зупиняє завдання для
+підтвердження, якщо оцінка її перевищує.
+
 Розпізнавати можна й без хмари: моделі Whisper (типово large-v3-turbo-q8_0) працюють на вашому комп'ютері, і
 звук нікуди не надсилається. Моделі завантажуються з репозиторію whisper.cpp на Hugging Face, перевіряються за
 SHA-256, оновлюються й видаляються на тій самій сторінці.
@@ -118,8 +126,9 @@ STRILA може працювати як сервіс: вузли в Docker за�
 
 ## Приватність
 
-Звук іде лише в Google: у Gemini API або у ваш проєкт Google Cloud. Ключі зберігаються в Диспетчері облікових
-даних Windows і маскуються в журналах. Записи діалогів лишаються на вашому комп'ютері. Записуйте учасників
+Звук іде лише в Google: у Gemini API або у ваш проєкт Google Cloud (або лишається на комп'ютері з локальними
+моделями). Ключі зберігаються в Диспетчері облікових даних Windows (запасний файл шифрується DPAPI) або лише в
+пам'яті, маскуються в журналах і не передаються стороннім програмам і локальним серверам. Записи діалогів лишаються на вашому комп'ютері. Записуйте учасників
 лише з їхньої згоди.
 
 ## Документація
@@ -177,6 +186,11 @@ transcript labelled "Others" and "Me" with a summary of decisions and action ite
 Subtitles stay on top of every window and can also go out over MQTT. A timer starts and stops translation on a
 schedule. A separate page transcribes, proofreads and summarises recordings, and can translate and dub a video over
 its background with the original voice removed by HT-Demucs.
+Video translation offers four scenarios from free to premium (Local with Whisper, TranslateGemma and a local speech
+server; Economy; Standard; Premium with Gemini 4 Carbon, a glossary review pause and voices designed after the
+original speakers), builds a glossary of the video's own terms first, shows every step with its model and live
+progress, and pauses for confirmation above a spending limit. API keys live in Windows Credential Manager, a
+DPAPI-encrypted file or memory only, and are never passed to other programs or local servers.
 
 ![STRILA subtitles settings, light theme](docs/images/subtitles-light-en.png)
 

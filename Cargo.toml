@@ -1,6 +1,6 @@
 [package]
 name = "strila"
-version = "0.6.2-beta"
+version = "0.7.0-beta"
 edition = "2021"
 description = "STRILA (Smart Translation): live EN<->UK speech translation with Gemini Live Translate"
 repository = "https://github.com/yevheniikhan/strila"
@@ -67,7 +67,7 @@ rumqttc = { version = "0.25", default-features = false, features = ["use-native-
 keyring = { version = "=3.6.2", features = ["windows-native"] }
 # запис звуку ПК без власного процесу (process loopback) і гучність сесій інших програм
 wasapi = "0.28"
-windows = { version = "0.62", features = ["Win32_Media_Audio", "Win32_System_Com", "Win32_Foundation", "Win32_System_Threading"] }
+windows = { version = "0.62", features = ["Win32_Media_Audio", "Win32_System_Com", "Win32_Foundation", "Win32_System_Threading", "Win32_Security_Cryptography"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 keyring = { version = "=3.6.2", features = ["linux-native"] }

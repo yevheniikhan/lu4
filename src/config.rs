@@ -135,6 +135,30 @@ pub struct Settings {
     /// після зупинки перерозпізнати весь запис (точніше, з розділенням мовців), а не брати живий транскрипт
     pub meet_retranscribe: bool,
     pub trn_keep_original: bool,
+    // переклад відео: пресет і рушії
+    /// «local», «economy», «standard», «premium» (останній застосований пресет)
+    pub trn_preset: String,
+    /// термінологічний глосарій з транскрипту перед перекладом
+    pub trn_auto_glossary: bool,
+    pub trn_gloss_model: String,
+    pub trn_gloss_search: bool,
+    /// зупинитися після глосарія, щоб перевірити й виправити його
+    pub trn_gloss_pause: bool,
+    /// переклад: «gemini» або «local» (OpenAI-сумісний сервер: Ollama, llama.cpp)
+    pub trn_translate_engine: String,
+    /// озвучка: «gemini» або «local» (OpenAI-сумісний /v1/audio/speech)
+    pub trn_tts_engine: String,
+    /// голоси Gemini, створені за описом голосів мовців оригіналу
+    pub trn_voice_design: bool,
+    pub local_llm_url: String,
+    pub local_llm_model: String,
+    pub local_tts_url: String,
+    pub local_tts_model: String,
+    pub local_tts_voice: String,
+    /// межа вартості перекладу відео (USD), понад яку завдання чекає на підтвердження; 0 = не питати
+    pub trn_cost_limit: f32,
+    /// ключ API лише на час роботи програми (не зберігається на диску й у сховищі Windows)
+    pub key_session_only: bool,
     // трансляція субтитрів через MQTT
     pub mqtt_enabled: bool,
     pub mqtt_host: String,
@@ -328,6 +352,21 @@ impl Default for Settings {
             meet_live: "gemini".into(),
             meet_retranscribe: false,
             trn_keep_original: true,
+            trn_preset: "standard".into(),
+            trn_auto_glossary: true,
+            trn_gloss_model: "gemini-4-hydrogen".into(),
+            trn_gloss_search: true,
+            trn_gloss_pause: false,
+            trn_translate_engine: "gemini".into(),
+            trn_tts_engine: "gemini".into(),
+            trn_voice_design: false,
+            local_llm_url: "http://localhost:11434/v1".into(),
+            local_llm_model: "translategemma:12b".into(),
+            local_tts_url: "http://127.0.0.1:1919/v1".into(),
+            local_tts_model: "zonos3".into(),
+            local_tts_voice: String::new(),
+            trn_cost_limit: 1.0,
+            key_session_only: false,
             mqtt_enabled: false,
             mqtt_host: String::new(),
             mqtt_port: 1883,

@@ -167,6 +167,15 @@ pub struct DubOpts {
     pub speaker_voices: Vec<String>,
     pub style: String,
     pub max_speed: f32,
+    /// «gemini» або «local» (OpenAI-сумісний сервер озвучки)
+    pub engine: String,
+    pub local_url: String,
+    pub local_model: String,
+    pub local_voice: String,
+    /// голоси за описом голосів мовців оригіналу (Voice design)
+    pub voice_design: bool,
+    /// мовець → ідентифікатор створеного голосу
+    pub designed: Vec<(String, String)>,
 }
 
 fn atempo(samples: &[i16], ratio: f32, tmp: &Path) -> Option<Vec<i16>> {
@@ -198,6 +207,12 @@ fn trim_silence(s: &[i16]) -> &[i16] {
 
 /// Призначення голосу за мовцем.
 pub fn voice_for(o: &DubOpts, speakers: &mut Vec<String>, speaker: &str) -> String {
+    if o.engine == "local" {
+        return o.local_voice.clone();
+    }
+    if let Some((_, id)) = o.designed.iter().find(|(s, _)| s == speaker) {
+        return id.clone();
+    }
     if o.speaker_voices.is_empty() || speaker.is_empty() {
         return o.voice.clone();
     }
@@ -250,7 +265,9 @@ pub fn synthesize(client: &Client, o: &DubOpts, tr: &Transcript, out_wav: &Path,
         let results: Arc<Mutex<Vec<Option<Result<Vec<i16>, String>>>>> = Arc::new(Mutex::new(vec![None; w1 - w0]));
         let next = Arc::new(std::sync::atomic::AtomicUsize::new(w0));
         std::thread::scope(|sc| {
-            for _ in 0..4 {
+            // локальний сервер зазвичай обробляє запити по одному
+            let threads = if o.engine == "local" { 1 } else { 4 };
+            for _ in 0..threads {
                 let (results, next, voices) = (results.clone(), next.clone(), &voices);
                 sc.spawn(move || loop {
                     let i = next.fetch_add(1, Ordering::Relaxed);
@@ -258,7 +275,9 @@ pub fn synthesize(client: &Client, o: &DubOpts, tr: &Transcript, out_wav: &Path,
                         break;
                     }
                     let text = tr.segments[i].text.trim();
-                    let r = if text.is_empty() { Ok(vec![]) } else {
+                    let r = if text.is_empty() { Ok(vec![]) } else if o.engine == "local" {
+                        crate::vtx::local_tts(&o.local_url, &o.local_model, &voices[i], text).map(|v| trim_silence(&v).to_vec())
+                    } else {
                         client.tts(&o.tts_model, text, &voices[i], &o.style).map(|v| trim_silence(&v).to_vec()).map_err(|e| e.to_string())
                     };
                     results.lock().unwrap()[i - w0] = Some(r);
@@ -305,6 +324,63 @@ pub fn synthesize(client: &Client, o: &DubOpts, tr: &Transcript, out_wav: &Path,
     w.finalize().map_err(|e| e.to_string())?;
     progress(n, n);
     Ok(written as f64 / TTS_RATE as f64)
+}
+
+/// Голоси за описом (Voice design) для мовців оригіналу. Голос не копіюється: модель описує його
+/// словами (стать, вік, тембр, темп), і Gemini TTS створює новий схожий за характером голос.
+/// Повертає пари мовець → ідентифікатор і текст з описами для теки результатів.
+#[allow(clippy::too_many_arguments)]
+pub fn design_voices(client: &Client, text_model: &str, tts_model: &str, tr: &Transcript, media: &Path, tgt: &str, tmp: &Path,
+                     progress: &dyn Fn(usize, usize), cancel: &AtomicBool) -> Result<(Vec<(String, String)>, String), String> {
+    let ff = tools::find(Tool::Ffmpeg).ok_or("ffmpeg not found")?;
+    std::fs::create_dir_all(tmp).map_err(|e| e.to_string())?;
+    // мовці за порядком появи; для кожного найдовший сегмент (до 25 с)
+    let mut order: Vec<String> = vec![];
+    for s in &tr.segments {
+        if !order.contains(&s.speaker) {
+            order.push(s.speaker.clone());
+        }
+    }
+    order.truncate(6);
+    let lang = match tgt { "uk" => "uk-UA", "en" => "en-GB", "pl" => "pl-PL", "de" => "de-DE", "fr" => "fr-FR", "es" => "es-ES", "it" => "it-IT", o => o };
+    let mut out = vec![];
+    let mut notes = String::new();
+    for (k, spk) in order.iter().enumerate() {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(crate::i18n::t("trn.cancelled").into());
+        }
+        progress(k, order.len());
+        let Some(seg) = tr.segments.iter().filter(|s| &s.speaker == spk).max_by(|a, b| (a.end - a.start).total_cmp(&(b.end - b.start))) else { continue };
+        let dur = (seg.end - seg.start).clamp(3.0, 25.0);
+        let clip = tmp.join(format!("voice_{k}.ogg"));
+        let ok = tools::command(&ff).args(["-hide_banner", "-loglevel", "error", "-y", "-ss", &format!("{:.2}", seg.start), "-t", &format!("{dur:.2}"), "-i"])
+            .arg(media).args(["-vn", "-ac", "1", "-ar", "24000", "-c:a", "libopus", "-b:a", "32k"]).arg(&clip)
+            .status().map(|s| s.success()).unwrap_or(false);
+        if !ok {
+            continue;
+        }
+        let file = client.upload(&clip, "audio/ogg").map_err(|e| e.to_string())?;
+        let desc = client.generate_with_file(text_model, "You write casting briefs for voice actors.",
+            "Describe the voice of the speaker in this clip in one or two English sentences for a voice-casting brief: \
+perceived gender, approximate age, pitch, timbre, pace, energy and speaking style. Do not mention the words spoken, \
+any names or the accent. Output only the description.", &file);
+        client.delete(&file);
+        let _ = std::fs::remove_file(&clip);
+        let desc = match desc {
+            Ok(d) => d.text.trim().replace('\n', " "),
+            Err(e) => { log::warn!("voice description: {e}"); continue; }
+        };
+        let name = if spk.is_empty() { "Narrator".to_string() } else { format!("Speaker {}", k + 1) };
+        match client.create_voice(tts_model, &name, &desc, lang) {
+            Ok(id) => {
+                let _ = writeln!(notes, "{}: {desc}", if spk.is_empty() { name.clone() } else { crate::transcribe::speaker_name(spk) });
+                out.push((spk.clone(), id));
+            }
+            Err(e) => log::warn!("voice design: {e}"),
+        }
+    }
+    progress(order.len(), order.len());
+    Ok((out, notes))
 }
 
 /// Зведення: нова доріжка (з оригіналом фоном), оригінальна доріжка другою, субтитри перекладу.
@@ -400,12 +476,18 @@ mod tests {
 
     #[test]
     fn assigns_voices_by_speaker() {
-        let o = DubOpts { tts_model: String::new(), voice: "Kore".into(), speaker_voices: vec!["Charon".into(), "Kore".into()], style: String::new(), max_speed: 1.3 };
+        let mut o = DubOpts { voice: "Kore".into(), speaker_voices: vec!["Charon".into(), "Kore".into()], max_speed: 1.3, ..Default::default() };
         let mut sp = vec![];
         assert_eq!(voice_for(&o, &mut sp, "spk_2"), "Charon");
         assert_eq!(voice_for(&o, &mut sp, "spk_1"), "Kore");
         assert_eq!(voice_for(&o, &mut sp, "spk_2"), "Charon");
         assert_eq!(voice_for(&o, &mut sp, ""), "Kore");
+        o.designed = vec![("spk_1".into(), "voicekey_1".into())];
+        assert_eq!(voice_for(&o, &mut sp, "spk_1"), "voicekey_1");
+        assert_eq!(voice_for(&o, &mut sp, "spk_2"), "Charon");
+        o.engine = "local".into();
+        o.local_voice = "v0".into();
+        assert_eq!(voice_for(&o, &mut sp, "spk_1"), "v0");
     }
 
     #[test]

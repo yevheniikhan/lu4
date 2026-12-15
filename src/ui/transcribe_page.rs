@@ -25,9 +25,11 @@ impl App {
         if running {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(300));
         }
+        self.trn_live(ui, p, running);
         self.trn_meeting(ui, p, &mut s, running);
         ui.add_enabled_ui(!running, |ui| {
             self.trn_source(ui, p, &mut s);
+            self.trn_scenario(ui, p, &mut s);
             self.trn_options(ui, p, &mut s);
             self.trn_dub(ui, p, &mut s);
             self.trn_glossary(ui, p, &mut s);
@@ -159,11 +161,40 @@ impl App {
                     }
                 });
             });
-            row(ui, p, "", |ui| ui.checkbox(&mut s.trn_review, t("trn.review")));
-            hint(ui, p, t("trn.translate_hint"));
+            let eng = [("gemini", "Gemini".to_string()), ("local", t("vt.local_server").to_string())];
+            row(ui, p, t("vt.translate_engine"), |ui| segmented(ui, p, &mut s.trn_translate_engine, &eng, None));
+            if s.trn_translate_engine == "local" {
+                self.local_server(ui, p, "llm", &mut s.local_llm_url, &mut s.local_llm_model, None);
+                hint(ui, p, t("vt.local_llm_hint"));
+            } else {
+                row(ui, p, "", |ui| ui.checkbox(&mut s.trn_review, t("trn.review")));
+                hint(ui, p, t("trn.translate_hint"));
+            }
+            ui.add_space(4.0);
+            row(ui, p, "", |ui| ui.checkbox(&mut s.trn_auto_glossary, t("vt.auto_glossary")));
+            if s.trn_auto_glossary {
+                row(ui, p, t("vt.gloss_model"), |ui| {
+                    egui::ComboBox::from_id_salt("vt-gloss").width(170.0).selected_text(&s.trn_gloss_model).show_ui(ui, |ui| {
+                        for m in crate::genai::TEXT_MODELS {
+                            ui.selectable_value(&mut s.trn_gloss_model, m.to_string(), *m);
+                        }
+                    });
+                });
+                row(ui, p, "", |ui| ui.checkbox(&mut s.trn_gloss_search, t("vt.gloss_search")));
+                row(ui, p, "", |ui| ui.checkbox(&mut s.trn_gloss_pause, t("vt.gloss_pause")));
+                hint(ui, p, t("vt.auto_glossary_hint"));
+            }
         }
         if s.trn_dub && media {
             ui.add_space(4.0);
+            let eng = [("gemini", "Gemini TTS".to_string()), ("local", t("vt.local_server").to_string())];
+            row(ui, p, t("vt.tts_engine"), |ui| segmented(ui, p, &mut s.trn_tts_engine, &eng, None));
+        }
+        if s.trn_dub && media && s.trn_tts_engine == "local" {
+            self.local_server(ui, p, "tts", &mut s.local_tts_url, &mut s.local_tts_model, Some(&mut s.local_tts_voice));
+            hint(ui, p, t("vt.local_tts_hint"));
+        }
+        if s.trn_dub && media && s.trn_tts_engine != "local" {
             row(ui, p, t("trn.tts_model"), |ui| {
                 egui::ComboBox::from_id_salt("trn-tts").width(190.0).selected_text(&s.trn_tts_model).show_ui(ui, |ui| {
                     for m in crate::genai::TTS_MODELS {
@@ -180,7 +211,11 @@ impl App {
             });
             row(ui, p, t("trn.speaker_voices"), |ui| ui.add(egui::TextEdit::singleline(&mut s.trn_speaker_voices).desired_width(ui.available_width())));
             hint(ui, p, t("trn.speaker_voices_hint"));
+            row(ui, p, "", |ui| ui.add_enabled(s.trn_diarization, egui::Checkbox::new(&mut s.trn_voice_design, t("vt.voice_design"))));
+            hint(ui, p, t("vt.voice_design_hint"));
             row(ui, p, t("trn.style"), |ui| ui.add(egui::TextEdit::singleline(&mut s.trn_tts_style).desired_width(ui.available_width())));
+        }
+        if s.trn_dub && media {
             row(ui, p, t("trn.max_speed"), |ui| ui.add(egui::Slider::new(&mut s.trn_max_speed, 1.0..=1.6).step_by(0.05).suffix("×")));
             row(ui, p, "", |ui| ui.add_enabled(crate::stems::AVAILABLE, egui::Checkbox::new(&mut s.trn_bg_separate, t("trn.bg_separate"))));
             if !crate::stems::AVAILABLE {
@@ -195,6 +230,230 @@ impl App {
             hint(ui, p, t("trn.dub_hint"));
         }
         ui.add_space(8.0);
+    }
+
+
+    /// Сценарії перекладу відео: від локального безкоштовного до преміум, з оцінкою вартості й етапами.
+    fn trn_scenario(&mut self, ui: &mut egui::Ui, p: &Pal, s: &mut Settings) {
+        if s.trn_source == "dialogue" || !section_header(ui, p, "vt-scen", t("vt.h"), true) {
+            return;
+        }
+        ui.add_space(6.0);
+        let cur = crate::vtx::current(s);
+        let mut pick: Option<&str> = None;
+        for pair in crate::vtx::PRESETS.chunks(2) {
+            ui.columns(2, |cols| {
+                for (k, id) in pair.iter().enumerate() {
+                    let ui = &mut cols[k];
+                    let mut tmp = s.clone();
+                    crate::vtx::apply(&mut tmp, id);
+                    let (now, next) = crate::vtx::estimate(&tmp);
+                    let sel = cur == Some(*id);
+                    let price = if now == 0.0 { t("vt.free").to_string() } else { tf("vt.per_min", &[&format!("{now:.3}"), &format!("{next:.3}")]) };
+                    let frame = egui::Frame::new().fill(if sel { p.accent_dim } else { p.raised })
+                        .stroke(egui::Stroke::new(1.0_f32, if sel { p.accent } else { p.border })).corner_radius(6.0).inner_margin(8.0);
+                    let r = frame.show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.set_min_height(96.0);
+                        ui.vertical(|ui| {
+                            ui.label(RichText::new(t(&format!("vt.p_{id}"))).font(semibold(13.0)).color(p.text));
+                            ui.add(egui::Label::new(RichText::new(price).font(ui_font(11.5)).color(if now == 0.0 { p.ok } else { p.text2 })).wrap());
+                            ui.add(egui::Label::new(RichText::new(t(&format!("vt.d_{id}"))).font(ui_font(11.0)).color(p.text3)).wrap());
+                        });
+                    }).response;
+                    let r = ui.interact(r.rect, ui.id().with(("vt-card", *id)), egui::Sense::click());
+                    if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        pick = Some(id);
+                    }
+                }
+            });
+            ui.add_space(6.0);
+        }
+        if let Some(id) = pick {
+            crate::vtx::apply(s, id);
+        }
+        ui.add_space(4.0);
+        let (now, next) = crate::vtx::estimate(s);
+        let label = match cur { Some(id) => t(&format!("vt.p_{id}")).to_string(), None => t("vt.custom").to_string() };
+        hint(ui, p, &tf("vt.estimate", &[&label, &format!("{:.2}", now * 10.0), &format!("{:.2}", next * 10.0)]));
+        if s.trn_engine == "whisper" && crate::whisper::installed().is_empty() {
+            hint(ui, p, t("vt.need_whisper"));
+        }
+        if s.trn_tts_engine == "local" || s.trn_translate_engine == "local" {
+            hint(ui, p, t("vt.local_setup"));
+        }
+        // етапи обраного сценарію (до запуску)
+        let mut preview = s.clone();
+        if preview.trn_source == "file" && !std::path::Path::new(preview.trn_file.trim()).is_file() || preview.trn_url.trim().is_empty() && preview.trn_source == "url" {
+            preview.trn_source = "url".into();
+            preview.trn_url = "https://example.org/video".into();
+        }
+        if let Ok(spec) = self.trn_spec(&preview) {
+            ui.add_space(2.0);
+            ui.label(RichText::new(t("wf.planned")).font(semibold(12.0)).color(p.text2));
+            self.trn_workflow(ui, p, &crate::vtx::plan(&spec));
+            ui.add_space(4.0);
+        }
+        row(ui, p, t("vt.cost_limit"), |ui| ui.add(egui::Slider::new(&mut s.trn_cost_limit, 0.0..=20.0).step_by(0.5)
+            .custom_formatter(|v, _| if v == 0.0 { t("vt.no_limit").to_string() } else { format!("USD {v:.1}") })));
+        hint(ui, p, t("vt.cost_limit_hint"));
+        hint(ui, p, t("vt.price_note"));
+        ui.add_space(8.0);
+    }
+
+    /// Адреса й модель локального OpenAI-сумісного сервера з перевіркою з'єднання.
+    fn local_server(&mut self, ui: &mut egui::Ui, p: &Pal, kind: &str, url: &mut String, model: &mut String, voice: Option<&mut String>) {
+        row(ui, p, t("vt.server"), |ui| ui.add(egui::TextEdit::singleline(url).desired_width(ui.available_width()).font(mono(12.0))));
+        row(ui, p, t("vt.model"), |ui| ui.add(egui::TextEdit::singleline(model).desired_width(ui.available_width()).font(mono(12.0))));
+        let has_voice = voice.is_some();
+        if let Some(v) = voice {
+            row(ui, p, t("trn.voice"), |ui| ui.add(egui::TextEdit::singleline(v).hint_text(t("vt.voice_auto")).desired_width(ui.available_width()).font(mono(12.0))));
+        }
+        if crate::vtx::insecure_remote(url) {
+            ui.label(RichText::new(t("vt.insecure")).font(ui_font(11.5)).color(p.warn));
+        }
+        row(ui, p, "", |ui| {
+            if button(ui, p, Some(Icon::Plug), t("vt.probe"), 0, 0.0, 24.0).clicked() {
+                let (u, out, k) = (url.clone(), self.local_probe.clone(), kind.to_string());
+                *out.lock().unwrap() = Some(format!("{k}|{}", t("sec.checking")));
+                std::thread::spawn(move || {
+                    let models = crate::vtx::local_models(&u);
+                    let mut msg = match &models {
+                        Ok(m) if m.is_empty() => t("vt.probe_empty").to_string(),
+                        Ok(m) => tf("vt.probe_ok", &[&m.join(", ").chars().take(300).collect::<String>()]),
+                        Err(e) => tf("vt.probe_fail", &[e]),
+                    };
+                    if has_voice {
+                        if let Ok(v) = crate::vtx::local_voices(&u) {
+                            msg.push_str(&format!("\n{}", tf("vt.probe_voices", &[&v.join(", ").chars().take(300).collect::<String>()])));
+                        }
+                    }
+                    *out.lock().unwrap() = Some(format!("{k}|{msg}"));
+                });
+            }
+        });
+        if let Some(m) = self.local_probe.lock().unwrap().clone() {
+            if let Some(msg) = m.strip_prefix(&format!("{kind}|")) {
+                hint(ui, p, msg);
+            }
+        }
+    }
+
+
+    /// Хід поточного чи останнього завдання вгорі сторінки: етапи, пауза, скасування.
+    fn trn_live(&mut self, ui: &mut egui::Ui, p: &Pal, running: bool) {
+        let st = self.trn_job.state.lock().unwrap().clone();
+        if st.steps.is_empty() || !(running || st.progress > 0.0 || st.error.is_some()) {
+            return;
+        }
+        if !section_header(ui, p, "trn-live", t("wf.h_live"), true) {
+            return;
+        }
+        ui.add_space(4.0);
+        ui.add(egui::ProgressBar::new(st.progress).desired_width(ui.available_width()).text(RichText::new(&st.stage).font(ui_font(11.5))));
+        if let Some(w) = &st.waiting {
+            ui.add_space(4.0);
+            let msg = if w == "cost" { tf("wf.wait_cost", &[&format!("{:.2}", st.cost_estimate)]) } else { t("wf.wait_review").to_string() };
+            ui.add(egui::Label::new(RichText::new(msg).font(ui_font(12.5)).color(p.warn)).wrap());
+            ui.horizontal(|ui| {
+                if let Some(f) = &st.waiting_file {
+                    if button(ui, p, Some(Icon::Document), t("wf.open_glossary"), 0, 0.0, 28.0).clicked() {
+                        let _ = open::that(f);
+                    }
+                }
+                if button(ui, p, Some(Icon::Play), t(if w == "cost" { "wf.confirm" } else { "wf.continue" }), 1, 0.0, 28.0).clicked() {
+                    self.trn_job.resume.store(true, Ordering::Relaxed);
+                }
+                if button(ui, p, Some(Icon::Stop), t("trn.cancel"), 0, 0.0, 28.0).clicked() {
+                    self.trn_job.cancel.store(true, Ordering::Relaxed);
+                }
+            });
+        }
+        if let Some(e) = &st.error {
+            ui.add(egui::Label::new(RichText::new(e).font(ui_font(12.0)).color(p.err)).wrap());
+        }
+        self.trn_workflow(ui, p, &st.steps);
+        ui.add_space(8.0);
+    }
+
+    /// Етапи завдання: заплановані (до запуску) або поточні, з моделлю, станом і прогресом.
+    fn trn_workflow(&self, ui: &mut egui::Ui, p: &Pal, steps: &[crate::vtx::Step]) {
+        use crate::vtx::StepState;
+        if steps.is_empty() {
+            return;
+        }
+        ui.add_space(6.0);
+        let n = steps.len();
+        for (i, st) in steps.iter().enumerate() {
+            let h = if st.state == StepState::Running { 36.0 } else { 25.0 };
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), h), egui::Sense::hover());
+            let painter = ui.painter_at(rect.expand(2.0));
+            let c = egui::pos2(rect.left() + 10.0, rect.top() + 10.0);
+            if i + 1 < n {
+                painter.line_segment([egui::pos2(c.x, c.y + 8.0), egui::pos2(c.x, rect.bottom() + 3.0)],
+                                     egui::Stroke::new(1.5_f32, if st.state == StepState::Done { p.ok } else { p.divider }));
+            }
+            let col = match st.state {
+                StepState::Done => p.ok,
+                StepState::Running => p.accent,
+                StepState::Waiting => p.warn,
+                StepState::Failed => p.err,
+                StepState::Pending | StepState::Skipped => p.text3,
+            };
+            match st.state {
+                StepState::Done => {
+                    painter.circle_filled(c, 7.0, col);
+                    let s = egui::Stroke::new(1.8_f32, p.surface);
+                    painter.line_segment([c + egui::vec2(-3.2, 0.2), c + egui::vec2(-0.8, 2.6)], s);
+                    painter.line_segment([c + egui::vec2(-0.8, 2.6), c + egui::vec2(3.4, -2.4)], s);
+                }
+                StepState::Running => {
+                    painter.circle_stroke(c, 7.0, egui::Stroke::new(1.5_f32, p.divider));
+                    let tt = ui.input(|i| i.time) as f32 * 4.0;
+                    let pts: Vec<egui::Pos2> = (0..=12).map(|k| { let a = tt + k as f32 * 0.35; c + egui::vec2(a.cos(), a.sin()) * 7.0 }).collect();
+                    painter.add(egui::Shape::line(pts, egui::Stroke::new(2.0_f32, col)));
+                }
+                StepState::Waiting => {
+                    painter.circle_filled(c, 7.0, col);
+                    paint_icon(&painter, egui::Rect::from_center_size(c, egui::vec2(9.0, 9.0)), Icon::Pause, p.surface);
+                }
+                StepState::Failed => {
+                    painter.circle_filled(c, 7.0, col);
+                    let s = egui::Stroke::new(1.8_f32, p.surface);
+                    painter.line_segment([c + egui::vec2(-2.8, -2.8), c + egui::vec2(2.8, 2.8)], s);
+                    painter.line_segment([c + egui::vec2(2.8, -2.8), c + egui::vec2(-2.8, 2.8)], s);
+                }
+                StepState::Skipped => {
+                    painter.circle_stroke(c, 7.0, egui::Stroke::new(1.2_f32, col));
+                    painter.line_segment([c + egui::vec2(-3.0, 0.0), c + egui::vec2(3.0, 0.0)], egui::Stroke::new(1.5_f32, col));
+                }
+                StepState::Pending => {
+                    painter.circle_stroke(c, 7.0, egui::Stroke::new(1.2_f32, col));
+                }
+            }
+            let x = rect.left() + 26.0;
+            let label_col = if matches!(st.state, StepState::Pending | StepState::Skipped) { p.text2 } else { p.text };
+            let g = painter.layout_no_wrap(t(&format!("wf.{}", st.id)).to_string(), semibold(12.5), label_col);
+            let lw = g.size().x;
+            painter.galley(egui::pos2(x, rect.top() + 3.0), g, label_col);
+            let mut extra = st.detail.clone();
+            if !st.note.is_empty() {
+                extra = format!("{extra} · {}", st.note);
+            }
+            if st.state == StepState::Skipped {
+                extra = t("wf.skipped").to_string();
+            }
+            painter.text(egui::pos2(x + lw + 8.0, rect.top() + 4.0), egui::Align2::LEFT_TOP, extra, ui_font(11.5), p.text3);
+            if st.state == StepState::Running {
+                let bar = egui::Rect::from_min_size(egui::pos2(x, rect.top() + 24.0), egui::vec2((rect.right() - 42.0 - x).max(40.0), 4.0));
+                painter.rect_filled(bar, 2.0, p.meter_off);
+                if st.progress > 0.0 {
+                    painter.rect_filled(egui::Rect::from_min_size(bar.min, egui::vec2(bar.width() * st.progress, 4.0)), 2.0, col);
+                    painter.text(egui::pos2(bar.right() + 4.0, bar.center().y), egui::Align2::LEFT_CENTER,
+                                 format!("{:.0}%", st.progress * 100.0), ui_font(10.5), p.text3);
+                }
+            }
+        }
     }
 
     fn trn_glossary(&mut self, ui: &mut egui::Ui, p: &Pal, s: &mut Settings) {
@@ -370,7 +629,7 @@ impl App {
         });
     }
 
-    fn trn_spec(&self, s: &Settings) -> Result<JobSpec, String> {
+    pub(super) fn trn_spec(&self, s: &Settings) -> Result<JobSpec, String> {
         let source = match s.trn_source.as_str() {
             "url" => {
                 if s.trn_url.trim().is_empty() { return Err(t("trn.need_url").into()); }
@@ -431,6 +690,12 @@ impl App {
                 speaker_voices: if s.trn_diarization { speaker_voices } else { vec![] },
                 style: s.trn_tts_style.clone(),
                 max_speed: s.trn_max_speed,
+                engine: s.trn_tts_engine.clone(),
+                local_url: s.local_tts_url.trim().to_string(),
+                local_model: s.local_tts_model.trim().to_string(),
+                local_voice: s.local_tts_voice.trim().to_string(),
+                voice_design: s.trn_voice_design && s.trn_diarization,
+                designed: vec![],
             },
             bg_volume: s.trn_bg_volume,
             keep_original_track: s.trn_keep_original,
@@ -447,6 +712,15 @@ impl App {
             whisper_model: s.trn_whisper_model.clone(),
             meeting: false,
             folder: None,
+            auto_glossary: s.trn_auto_glossary,
+            gloss_model: s.trn_gloss_model.clone(),
+            gloss_search: s.trn_gloss_search,
+            gloss_pause: s.trn_gloss_pause,
+            translate_engine: s.trn_translate_engine.clone(),
+            local_llm_url: s.local_llm_url.trim().to_string(),
+            local_llm_model: s.local_llm_model.trim().to_string(),
+            cost_limit: if s.trn_dub || s.trn_translate { s.trn_cost_limit as f64 } else { 0.0 },
+            cost_per_min: crate::vtx::estimate_today(s),
         })
     }
 

@@ -126,8 +126,11 @@ pub fn run_installer(path: &std::path::Path) -> Result<(), String> {
     if !cfg!(windows) {
         return Err("Windows only".into());
     }
-    std::process::Command::new(path)
-        .args(["/SILENT", "/CLOSEAPPLICATIONS", "/RESTARTAPPLICATIONS"])
+    let mut c = std::process::Command::new(path);
+    for v in crate::secrets::KEY_ENV_VARS {
+        c.env_remove(v);
+    }
+    c.args(["/SILENT", "/CLOSEAPPLICATIONS", "/RESTARTAPPLICATIONS"])
         .spawn()
         .map(|_| ())
         .map_err(|e| e.to_string())
