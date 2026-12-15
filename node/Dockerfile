@@ -6,6 +6,7 @@ WORKDIR /src
 COPY Cargo.toml Cargo.lock build.rs ./
 COPY src ./src
 COPY assets ./assets
+COPY catalog ./catalog
 RUN cargo build --release --no-default-features --bin strila-node
 
 FROM ubuntu:24.04
