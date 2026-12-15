@@ -290,8 +290,8 @@ impl App {
         }
         if let Ok(spec) = self.trn_spec(&preview) {
             ui.add_space(2.0);
-            ui.label(RichText::new(t("wf.planned")).font(semibold(12.0)).color(p.text2));
-            self.trn_workflow(ui, p, &crate::vtx::plan(&spec));
+            let label = match crate::vtx::current(s) { Some(id) => t(&format!("vt.p_{id}")).to_string(), None => t("vt.custom").to_string() };
+            self.trn_workflow(ui, p, &crate::vtx::plan(&spec), &format!("{} · {}", t("wf.planned"), label));
             ui.add_space(4.0);
         }
         row(ui, p, "", |ui| ui.checkbox(&mut s.trn_auto_mode, t("vt.auto_mode")));
@@ -374,19 +374,63 @@ impl App {
         if let Some(e) = &st.error {
             ui.add(egui::Label::new(RichText::new(e).font(ui_font(12.0)).color(p.err)).wrap());
         }
-        self.trn_workflow(ui, p, &st.steps);
+        self.trn_workflow(ui, p, &st.steps, t("wf.h_live"));
         ui.add_space(8.0);
     }
 
     /// Етапи завдання блок-схемою в ретро-піксельному стилі: блоки зі статусом, моделлю й прогресом,
     /// стрілки між ними; активний етап має «біжучу» рамку, а по стрілці до нього рухаються пакети даних.
-    fn trn_workflow(&self, ui: &mut egui::Ui, p: &Pal, steps: &[crate::vtx::Step]) {
+    fn trn_workflow(&self, ui: &mut egui::Ui, p: &Pal, steps: &[crate::vtx::Step], title: &str) {
         use crate::vtx::StepState;
         use egui::{pos2, vec2, Color32, Rect, Stroke};
         if steps.is_empty() {
             return;
         }
-        let w_all = ui.available_width().floor();
+        // панель-«табло»: темніший фон, сітка точок, рядки розгортки, заголовок і лічильник етапів
+        let (pad, head) = (12.0_f32, 26.0_f32);
+        let outer_w = ui.available_width().floor();
+        let w_all = outer_w - 2.0 * pad;
+        let cols_est = if w_all >= 600.0 { 3 } else if w_all >= 380.0 { 2 } else { 1 };
+        let rows_est = steps.len().div_ceil(cols_est) as f32;
+        let outer_h = head + pad + rows_est * 60.0 + (rows_est - 1.0) * 26.0 + 4.0 + pad;
+        let (panel, _) = ui.allocate_exact_size(vec2(outer_w, outer_h), egui::Sense::hover());
+        {
+            let bg = if p.dark { Color32::from_rgb(14, 17, 23) } else { Color32::from_rgb(236, 239, 244) };
+            let pp = ui.painter_at(panel);
+            pp.rect_filled(panel, 0.0, bg);
+            let dot = if p.dark { Color32::from_rgba_unmultiplied(120, 140, 170, 38) } else { Color32::from_rgba_unmultiplied(60, 80, 110, 40) };
+            let mut yy = panel.top() + head + 4.0;
+            while yy < panel.bottom() - 2.0 {
+                let mut xx = panel.left() + 4.0;
+                while xx < panel.right() - 2.0 {
+                    pp.rect_filled(Rect::from_min_size(pos2(xx, yy), vec2(1.0, 1.0)), 0.0, dot);
+                    xx += 8.0;
+                }
+                yy += 8.0;
+            }
+            if p.dark {
+                let scan = Color32::from_rgba_unmultiplied(0, 0, 0, 40);
+                let mut yy = panel.top();
+                while yy < panel.bottom() {
+                    pp.line_segment([pos2(panel.left(), yy), pos2(panel.right(), yy)], Stroke::new(1.0_f32, scan));
+                    yy += 3.0;
+                }
+            }
+            // рядок заголовка
+            let hr = Rect::from_min_size(panel.min, vec2(outer_w, head - 6.0));
+            pp.rect_filled(hr, 0.0, if p.dark { Color32::from_rgb(22, 27, 36) } else { Color32::from_rgb(222, 227, 235) });
+            pp.line_segment([pos2(panel.left(), hr.bottom()), pos2(panel.right(), hr.bottom())], Stroke::new(1.0_f32, p.divider));
+            pp.text(pos2(panel.left() + pad, hr.center().y), egui::Align2::LEFT_CENTER, format!("> {}", title.to_uppercase()), pixel(8.0), p.text2);
+            let done = steps.iter().filter(|s| s.state == StepState::Done).count();
+            pp.text(pos2(panel.right() - pad, hr.center().y), egui::Align2::RIGHT_CENTER, format!("{done:02}/{:02}", steps.len()), pixel(8.0), p.text3);
+            for (i, c) in [p.err, p.warn, p.accent].iter().enumerate() {
+                let x = panel.right() - pad - 70.0 + i as f32 * 9.0;
+                pp.rect_filled(Rect::from_min_size(pos2(x, hr.center().y - 2.5), vec2(5.0, 5.0)), 0.0, c.gamma_multiply(0.7));
+            }
+            pp.rect_stroke(panel, 0.0, Stroke::new(1.0_f32, p.divider), egui::StrokeKind::Inside);
+        }
+        let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(pos2(panel.left() + pad, panel.top() + head + pad - 6.0), vec2(w_all, outer_h - head - pad))));
+        let ui = &mut inner;
         let cols = if w_all >= 600.0 { 3 } else if w_all >= 380.0 { 2 } else { 1 };
         let (gx, gy, bh) = (28.0_f32, 26.0_f32, 60.0_f32);
         let bw = ((w_all - gx * (cols as f32 - 1.0)) / cols as f32).floor();

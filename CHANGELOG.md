@@ -14,7 +14,7 @@ All notable changes to STRILA are documented here. The format follows
   TTS with a voice per speaker, voice-free background) and **Premium** (Gemini 4 Carbon, glossary review pause,
   editor pass, voices designed after the original speakers). Each card shows the estimated cost per minute at
   current and 2027 prices.
-- Workflow view as an animated flowchart in a retro pixel style (bundled Press Start 2P font, SIL OFL 1.1): numbered
+- Workflow view as an animated flowchart on a retro display panel (dot grid, scanlines, step counter) in a pixel style (bundled Press Start 2P font, SIL OFL 1.1): numbered
   blocks with the model, result and status tag of every step, arrows between them, a running border and moving data
   packets towards the active step, a segmented progress bar; shown for the chosen scenario before the start and as a
   live **Progress** panel at the top of the page during a job.
