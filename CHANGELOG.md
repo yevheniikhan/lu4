@@ -5,6 +5,27 @@ All notable changes to STRILA are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.7.1-beta] - 2026-12-17
+
+### Fixed
+- Video translation stopped with "empty response (CONTINUATION)" and produced no video. Gemini 4 ends a long
+  generation that reaches the per-request token limit with `finishReason: CONTINUATION` and a continuation token;
+  STRILA now resends the same request with the token and joins the parts (glossary, proofreading, translation,
+  voice descriptions). Empty responses without a token are retried; blocked responses are not.
+
+### Changed
+- Translation runs in smaller parts, three at a time; a failed part is retried, split in half and finally tried
+  with less thinking; segments the model skipped are requested again; a failed editor pass keeps the draft
+  instead of stopping the job.
+- Voice-over retries each phrase, falls back from a designed voice to a preset one, and no longer stops the whole
+  video because of a few failed phrases (they stay silent and are reported).
+
+### Added
+- Resuming unfinished jobs: each job folder keeps `job.json`; starting again with the same source (YouTube links in
+  any form) continues in the same folder and reuses the download, recognition, glossary (with your edits),
+  proofreading, finished translation parts and voiced phrases. Folders from 0.7.0 are picked up too. The page shows
+  when an unfinished job was found; errors say that pressing Start again continues the job.
+
 ## [0.7.0-beta] - 2026-12-15
 
 ### Added

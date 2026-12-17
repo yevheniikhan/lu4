@@ -286,6 +286,14 @@ impl App {
             self.trn_workflow(ui, p, &crate::vtx::plan(&spec), &format!("{} · {}", t("wf.planned"), label));
             ui.add_space(4.0);
         }
+        row(ui, p, "", |ui| ui.checkbox(&mut s.trn_resume, t("vt.resume")));
+        if s.trn_resume {
+            if let Ok(spec) = self.trn_spec(s) {
+                if let Some(dir) = crate::transcribe::source_key(&spec.source).and_then(|k| unfinished_cached(&spec.out_root, &k)) {
+                    ui.label(RichText::new(tf("vt.resume_found", &[&dir.file_name().unwrap_or_default().to_string_lossy()])).font(ui_font(11.5)).color(p.accent));
+                }
+            }
+        }
         row(ui, p, "", |ui| ui.checkbox(&mut s.trn_auto_mode, t("vt.auto_mode")));
         hint(ui, p, t("vt.auto_mode_hint"));
         row(ui, p, t("vt.cost_limit"), |ui| ui.add(egui::Slider::new(&mut s.trn_cost_limit, 0.0..=20.0).step_by(0.5)
@@ -887,6 +895,7 @@ impl App {
             translate_model: resolve(&s.trn_translate_model),
             voice_model: resolve(&s.trn_voice_model),
             notes: notes.into_inner(),
+            resume: s.trn_resume,
         })
     }
 
@@ -1318,4 +1327,20 @@ fn per_min_text(now: f64, next: f64, change: &Option<String>) -> String {
         Some(d) if (next - now).abs() > 1e-6 => tf("vt.per_min_change", &[&format!("{now:.3}"), d, &format!("{next:.3}")]),
         _ => tf("vt.per_min", &[&format!("{now:.3}")]),
     }
+}
+
+/// Пошук незавершеного завдання не частіше ніж раз на 3 с (сторінка малюється багато разів на секунду).
+fn unfinished_cached(root: &std::path::Path, key: &str) -> Option<std::path::PathBuf> {
+    use std::sync::Mutex;
+    static CACHE: Mutex<Option<(std::time::Instant, String, Option<std::path::PathBuf>)>> = Mutex::new(None);
+    let mut c = CACHE.lock().unwrap();
+    let id = format!("{}|{key}", root.display());
+    if let Some((t, k, v)) = c.as_ref() {
+        if *k == id && t.elapsed() < std::time::Duration::from_secs(3) {
+            return v.clone();
+        }
+    }
+    let v = crate::transcribe::find_unfinished(root, key).map(|(d, _)| d);
+    *c = Some((std::time::Instant::now(), id, v.clone()));
+    v
 }

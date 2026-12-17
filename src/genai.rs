@@ -117,6 +117,7 @@ pub struct GenOut {
 }
 
 pub struct Client {
+    base: String,
     key: String,
     agent: ureq::Agent,
 }
@@ -163,6 +164,20 @@ pub fn parse_transcription(v: &Value) -> Vec<TPart> {
 }
 
 /// Текст, джерела й запити з відповіді generateContent.
+/// Адреса підставного сервера для наскрізних тестів конвеєра.
+#[cfg(test)]
+pub static TEST_BASE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Скільки разів продовжувати одну генерацію за токеном (кожен крок до ~64 тис. токенів).
+const MAX_HOPS: usize = 24;
+
+/// Токен продовження генерації: у кандидаті (camelCase чи snake_case) або на верхньому рівні.
+pub fn continuation_token(v: &Value) -> Option<String> {
+    let c = &v["candidates"][0];
+    [&c["continuationToken"], &c["continuation_token"], &v["continuationToken"], &v["continuation_token"]]
+        .iter().find_map(|x| x.as_str().filter(|s| !s.is_empty()).map(String::from))
+}
+
 pub fn parse_generation(v: &Value) -> GenOut {
     let c = &v["candidates"][0];
     let text = c["content"]["parts"].as_array().map(|ps| {
@@ -185,13 +200,24 @@ pub fn parse_generation(v: &Value) -> GenOut {
 }
 
 impl Client {
+    /// Клієнт для тестів з підставним сервером.
+    #[cfg(test)]
+    pub fn with_base(key: &str, base: &str) -> Self {
+        let agent = crate::net::agent_builder().try_proxy_from_env(false).timeout_read(Duration::from_secs(30)).build();
+        Self { base: base.trim_end_matches('/').to_string(), key: key.to_string(), agent }
+    }
+
     pub fn new(key: &str) -> Self {
+        #[cfg(test)]
+        if let Some(b) = TEST_BASE.lock().unwrap().clone() {
+            return Self::with_base(key, &b);
+        }
         let agent = crate::net::agent_builder()
             .timeout_connect(Duration::from_secs(30))
             .timeout_read(Duration::from_secs(60 * 30))
             .timeout_write(Duration::from_secs(60 * 10))
             .build();
-        Self { key: key.trim().to_string(), agent }
+        Self { key: key.trim().to_string(), agent, base: BASE.to_string() }
     }
 
     fn err(r: ureq::Error) -> ApiError {
@@ -228,10 +254,11 @@ impl Client {
 
     /// Завантаження файлу через Files API (resumable, одним запитом) і очікування стану ACTIVE.
     pub fn upload(&self, path: &Path, mime: &str) -> R<GFile> {
+        let base = &self.base;
         let mut bytes = vec![];
         std::fs::File::open(path).and_then(|mut f| f.read_to_end(&mut bytes)).map_err(ApiError::net)?;
         let display = path.file_name().and_then(|n| n.to_str()).unwrap_or("audio");
-        let start = self.agent.post(&format!("{BASE}/upload/v1beta/files"))
+        let start = self.agent.post(&format!("{base}/upload/v1beta/files"))
             .set("x-goog-api-key", &self.key)
             .set("X-Goog-Upload-Protocol", "resumable")
             .set("X-Goog-Upload-Command", "start")
@@ -259,7 +286,7 @@ impl Client {
                 break;
             }
             std::thread::sleep(Duration::from_secs(2));
-            let v: Value = self.agent.get(&format!("{BASE}/v1beta/{}", file.name)).set("x-goog-api-key", &self.key)
+            let v: Value = self.agent.get(&format!("{base}/v1beta/{}", file.name)).set("x-goog-api-key", &self.key)
                 .call().map_err(Self::err)?.into_json().map_err(ApiError::net)?;
             state = v["state"].as_str().unwrap_or("ACTIVE").to_string();
             if let Some(u) = v["uri"].as_str() {
@@ -274,8 +301,9 @@ impl Client {
 
     /// Видаляє завантажений файл (Google і так видаляє їх через 48 год).
     pub fn delete(&self, f: &GFile) {
+        let base = &self.base;
         if !f.name.is_empty() {
-            let _ = self.agent.delete(&format!("{BASE}/v1beta/{}", f.name)).set("x-goog-api-key", &self.key).call();
+            let _ = self.agent.delete(&format!("{base}/v1beta/{}", f.name)).set("x-goog-api-key", &self.key).call();
         }
     }
 
@@ -304,7 +332,8 @@ impl Client {
 
     /// Розпізнавання файлу. Якщо сервер відхиляє словник (несумісний з іншими опціями), повторює без нього.
     pub fn transcribe(&self, model: &str, file: &GFile, cfg: &TranscribeCfg) -> R<(Vec<TPart>, bool)> {
-        let url = format!("{BASE}/v1beta/models/{model}:generateContent");
+        let base = &self.base;
+        let url = format!("{base}/v1beta/models/{model}:generateContent");
         match self.post_json(&url, &Self::transcribe_body(file, cfg)) {
             Ok(v) => Ok((parse_transcription(&v), true)),
             Err(e) if e.is_invalid_argument() && !cfg.vocabulary.is_empty() => {
@@ -319,8 +348,9 @@ impl Client {
 
     /// Озвучення тексту (Gemini 3.8 TTS). `style`: напр. «calm, clear, measured»; порожньо = нейтрально.
     pub fn tts(&self, model: &str, text: &str, voice: &str, style: &str) -> R<Vec<i16>> {
+        let base = &self.base;
         use base64::Engine as _;
-        let url = format!("{BASE}/v1beta/models/{model}:generateContent");
+        let url = format!("{base}/v1beta/models/{model}:generateContent");
         let mut part = json!({"text": text});
         if !style.trim().is_empty() {
             part["speech_metadata"] = json!({"style": style});
@@ -357,14 +387,16 @@ impl Client {
 
     /// Перевірка ключа: перелік доступних моделей (ключ лише в заголовку). Повертає їхню кількість.
     pub fn check_key(&self) -> R<usize> {
-        let v: Value = self.agent.get(&format!("{BASE}/v1beta/models?pageSize=200")).set("x-goog-api-key", &self.key)
+        let base = &self.base;
+        let v: Value = self.agent.get(&format!("{base}/v1beta/models?pageSize=200")).set("x-goog-api-key", &self.key)
             .call().map_err(Self::err)?.into_json().map_err(ApiError::net)?;
         Ok(v["models"].as_array().map(|a| a.len()).unwrap_or(0))
     }
 
     /// Генерація тексту з вкладеним файлом (аудіо чи відео з Files API).
     pub fn generate_with_file(&self, model: &str, system: &str, user: &str, file: &GFile) -> R<GenOut> {
-        let url = format!("{BASE}/v1beta/models/{model}:generateContent");
+        let base = &self.base;
+        let url = format!("{base}/v1beta/models/{model}:generateContent");
         let mut body = json!({
             "contents": [{"role": "user", "parts": [{"fileData": {"fileUri": file.uri, "mimeType": file.mime}}, {"text": user}]}],
             "generationConfig": {"temperature": 0.2}
@@ -372,16 +404,13 @@ impl Client {
         if !system.is_empty() {
             body["systemInstruction"] = json!({"parts": [{"text": system}]});
         }
-        let out = parse_generation(&self.post_json(&url, &body)?);
-        if out.text.trim().is_empty() {
-            return Err(ApiError::net("empty response"));
-        }
-        Ok(out)
+        self.generate_body(&url, &body)
     }
 
     /// Голос за описом (Voice design, Gemini 3.8 TTS). Без зберігання: ключ голосу діє 7 днів.
     /// Повертає ідентифікатор, який передається замість назви готового голосу.
     pub fn create_voice(&self, tts_model: &str, name: &str, description: &str, language: &str) -> R<String> {
+        let base = &self.base;
         let body = json!({
             "store": false,
             "voice": {
@@ -392,13 +421,14 @@ impl Client {
                 "prompted": {"input": description}
             }
         });
-        let v = self.post_json(&format!("{BASE}/v1beta/voices"), &body)?;
+        let v = self.post_json(&format!("{base}/v1beta/voices"), &body)?;
         voice_id(&v).ok_or_else(|| ApiError::net("no voice id in response"))
     }
 
     /// Генерація тексту. `search` вмикає Google Search; якщо модель його не підтримує, повторює без нього.
     pub fn generate(&self, model: &str, system: &str, user: &str, search: bool, thinking: &str) -> R<GenOut> {
-        let url = format!("{BASE}/v1beta/models/{model}:generateContent");
+        let base = &self.base;
+        let url = format!("{base}/v1beta/models/{model}:generateContent");
         let mut body = json!({
             "contents": [{"role": "user", "parts": [{"text": user}]}],
             "generationConfig": {"temperature": 0.2, "maxOutputTokens": 65536}
@@ -412,22 +442,58 @@ impl Client {
         if search {
             body["tools"] = json!([{"googleSearch": {}}]);
         }
-        match self.post_json(&url, &body) {
-            Ok(v) => {
-                let out = parse_generation(&v);
-                if out.text.trim().is_empty() {
-                    let reason = v["candidates"][0]["finishReason"].as_str().or(v["promptFeedback"]["blockReason"].as_str()).unwrap_or("empty");
-                    return Err(ApiError::net(format!("empty response ({reason})")));
-                }
-                Ok(out)
-            }
+        match self.generate_body(&url, &body) {
             Err(e) if e.is_invalid_argument() && (search || !thinking.is_empty()) => {
                 log::warn!("generate: {e}; retrying without search/thinking options");
                 body.as_object_mut().unwrap().remove("tools");
                 body["generationConfig"].as_object_mut().unwrap().remove("thinkingConfig");
-                Ok(parse_generation(&self.post_json(&url, &body)?))
+                self.generate_body(&url, &body)
             }
-            Err(e) => Err(e),
+            r => r,
+        }
+    }
+
+    /// Виконує запит generateContent до кінця:
+    /// - `finishReason: CONTINUATION` (довга генерація Gemini 4 дійшла до ліміту одного запиту) означає, що
+    ///   генерація не завершена: той самий запит надсилається ще раз з `continuationToken`, частини тексту
+    ///   склеюються;
+    /// - порожня відповідь без продовження (STOP, MAX_TOKENS, збій) повторюється до двох разів.
+    pub(crate) fn generate_body(&self, url: &str, body: &Value) -> R<GenOut> {
+        let mut attempt = 0;
+        'outer: loop {
+            let mut acc = GenOut::default();
+            let mut req = body.clone();
+            let mut reason = String::new();
+            for _hop in 0..MAX_HOPS {
+                let v = self.post_json(url, &req)?;
+                let part = parse_generation(&v);
+                acc.text.push_str(&part.text);
+                acc.sources.extend(part.sources);
+                acc.queries.extend(part.queries);
+                acc.tokens_in += part.tokens_in;
+                acc.tokens_out += part.tokens_out;
+                reason = v["candidates"][0]["finishReason"].as_str().or(v["promptFeedback"]["blockReason"].as_str()).unwrap_or("").to_string();
+                match continuation_token(&v) {
+                    Some(tok) if reason == "CONTINUATION" || reason.is_empty() => {
+                        req["continuationToken"] = json!(tok);
+                    }
+                    _ => {
+                        if !acc.text.trim().is_empty() {
+                            return Ok(acc);
+                        }
+                        break;
+                    }
+                }
+            }
+            // порожньо: блокування не повторюємо, інше пробуємо ще раз
+            let blocked = matches!(reason.as_str(), "SAFETY" | "BLOCKLIST" | "PROHIBITED_CONTENT" | "RECITATION" | "SPII");
+            attempt += 1;
+            if blocked || attempt > 2 {
+                return Err(ApiError::net(format!("empty response ({})", if reason.is_empty() { "empty" } else { &reason })));
+            }
+            log::warn!("generate: empty response ({reason}), retry {attempt}");
+            std::thread::sleep(Duration::from_secs(3 * attempt));
+            continue 'outer;
         }
     }
 }
@@ -487,5 +553,49 @@ mod tests {
         assert_eq!(tc["customVocabulary"][0], "ACME");
         assert_eq!(b["contents"][0]["parts"][0]["fileData"]["mimeType"], "audio/ogg");
         assert_eq!(parse_offset(&json!("12.5s")), 12.5);
+    }
+
+    #[test]
+    fn follows_continuation_and_retries_empty() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{Arc, Mutex};
+        let calls = Arc::new(AtomicUsize::new(0));
+        let tokens = Arc::new(Mutex::new(Vec::<String>::new()));
+        let (c2, t2) = (calls.clone(), tokens.clone());
+        let base = crate::testutil::serve(Arc::new(move |_path: &str, body: &str| {
+            let v: Value = serde_json::from_str(body).unwrap();
+            let n = c2.fetch_add(1, Ordering::SeqCst);
+            t2.lock().unwrap().push(v["continuationToken"].as_str().unwrap_or("").to_string());
+            let r = match n {
+                // порожня відповідь без продовження: клієнт має повторити запит
+                0 => json!({"candidates": [{"content": {"parts": []}, "finishReason": "STOP"}]}),
+                // довга генерація: думки без тексту, потім частина тексту, потім кінець
+                1 => json!({"candidates": [{"content": {"parts": [{"text": "plan", "thought": true}]}, "finishReason": "CONTINUATION", "continuationToken": "t1"}],
+                            "usageMetadata": {"promptTokenCount": 5, "thoughtsTokenCount": 100}}),
+                2 => json!({"candidates": [{"content": {"parts": [{"text": "[0] Привіт "}]}, "finishReason": "CONTINUATION", "continuationToken": "t2"}]}),
+                _ => json!({"candidates": [{"content": {"parts": [{"text": "світ"}]}, "finishReason": "STOP"}], "usageMetadata": {"candidatesTokenCount": 3}}),
+            };
+            (200, r.to_string())
+        }));
+        let c = Client::with_base("k", &base);
+        let out = c.generate("m", "", "hi", false, "").unwrap();
+        assert_eq!(out.text, "[0] Привіт світ");
+        assert_eq!((out.tokens_in, out.tokens_out), (5, 103));
+        assert_eq!(*tokens.lock().unwrap(), vec!["", "", "t1", "t2"]);
+        assert_eq!(calls.load(Ordering::SeqCst), 4);
+    }
+
+    #[test]
+    fn blocked_response_is_not_retried() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let calls = std::sync::Arc::new(AtomicUsize::new(0));
+        let c2 = calls.clone();
+        let base = crate::testutil::serve(std::sync::Arc::new(move |_: &str, _: &str| {
+            c2.fetch_add(1, Ordering::SeqCst);
+            (200, json!({"candidates": [{"finishReason": "SAFETY"}]}).to_string())
+        }));
+        let e = Client::with_base("k", &base).generate("m", "", "hi", false, "").unwrap_err();
+        assert!(e.message.contains("SAFETY"), "{e}");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 }

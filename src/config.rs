@@ -166,6 +166,8 @@ pub struct Settings {
     pub trn_voice_model: String,
     /// раз на добу оновлювати каталог моделей з репозиторію STRILA і перелік моделей Gemini API
     pub models_auto_refresh: bool,
+    /// продовжувати незавершене завдання з того самого джерела в його теці
+    pub trn_resume: bool,
     /// ключ API лише на час роботи програми (не зберігається на диску й у сховищі Windows)
     pub key_session_only: bool,
     // трансляція субтитрів через MQTT
@@ -381,6 +383,7 @@ impl Default for Settings {
             trn_translate_model: "gemini-4-hydrogen".into(),
             trn_voice_model: "gemini-4-hydrogen".into(),
             models_auto_refresh: true,
+            trn_resume: true,
             key_session_only: false,
             mqtt_enabled: false,
             mqtt_host: String::new(),

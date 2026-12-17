@@ -561,6 +561,11 @@ along the arrow towards it. Hovering a block shows the full model and result.
 - **Automatic mode** (no pauses, no human input): the glossary model reviews and fixes the glossary instead of
   you (the draft is kept as `glossary_en-uk_draft.txt`), and the spending limit becomes a hard stop before any
   translation or voice-over spend. It works with every scenario.
+- **Reliability and resuming**: long Gemini 4 answers (`finishReason: CONTINUATION`) are continued with the
+  continuation token; translation runs in smaller parts, three at a time, with retries and splitting; a few failed
+  voice-over phrases no longer stop the video. Each job folder keeps `job.json`: if a job stops, press Start again
+  with the same link or file and STRILA continues in the same folder, reusing the download, recognition, glossary
+  (with your edits), proofreading, finished translation parts and voiced phrases.
 - **Step models**: each step (recognition, glossary, proofreading, translation, voice design, voice-over, summaries)
   can use its own model; every list accepts a typed model name. Model lists, prices and the recommended models of
   each scenario come from `catalog/models.json` in the repository and from the Gemini API model list for your key,

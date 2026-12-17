@@ -24,6 +24,8 @@ pub mod transcript;
 pub mod update;
 pub mod voicefx;
 pub mod vtx;
+#[cfg(test)]
+mod testutil;
 pub mod whisper;
 pub mod winmix;
 #[cfg(feature = "gui")]

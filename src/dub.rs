@@ -77,27 +77,62 @@ fn seg_line(tr: &Transcript, i: usize, with_dur: bool) -> String {
     }
 }
 
-/// Переклад сегментів. `instruction`: інструкції й глосарій профілю для цього напрямку.
+/// Переклад транскрипту частинами. Див. [`translate_cached`].
 #[allow(clippy::too_many_arguments)]
 pub fn translate(client: &Client, o: &Opts, tr: &Transcript, src: &str, tgt: &str, instruction: &str, context: &str,
-                 for_dubbing: bool, review: bool, progress: &dyn Fn(usize, usize), cancel: &AtomicBool)
+                 for_dubbing: bool, review: bool, progress: &(dyn Fn(usize, usize) + Sync), cancel: &AtomicBool)
                  -> Result<(Transcript, (u64, u64)), ApiError> {
-    let mut used = (0u64, 0u64);
+    translate_cached(client, o, tr, src, tgt, instruction, context, for_dubbing, review, None, progress, cancel)
+        .map(|r| (r.transcript, r.used))
+}
+
+pub struct Translated {
+    pub transcript: Transcript,
+    pub used: (u64, u64),
+    /// сегменти, які модель так і не повернула (лишився оригінал)
+    pub missing: usize,
+    /// частини, взяті з кешу попереднього запуску
+    pub cached: usize,
+    /// частини, для яких другий прохід редактора не вдався (лишилась чернетка)
+    pub review_failed: usize,
+}
+
+/// Скільки частин перекладати одночасно.
+const PARALLEL: usize = 3;
+/// Розмір частини в символах: менші частини рідше впираються в ліміт відповіді й швидше повторюються.
+const CHUNK_CHARS: usize = 6_000;
+
+fn chunk_key(o: &Opts, tr: &Transcript, a: usize, b: usize, src: &str, tgt: &str, instruction: &str, context: &str, for_dubbing: bool, review: bool) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (&o.model, &o.thinking, src, tgt, instruction, context, for_dubbing, review).hash(&mut h);
+    for s in &tr.segments[a..b] {
+        (&s.text, (s.end - s.start).to_bits()).hash(&mut h);
+    }
+    format!("{a:05}_{b:05}_{:016x}", h.finish())
+}
+
+/// Переклад транскрипту частинами, по кілька одночасно.
+/// - Кожна частина має огляд початку запису й кінець попередньої частини оригіналу для зв'язності.
+/// - Невдала частина повторюється; якщо не вдається, ділиться навпіл, а далі пробується з меншим «мисленням».
+/// - Пропущені моделлю сегменти досилаються окремим запитом.
+/// - Другий прохід редактора необов'язковий: якщо він не вдався, лишається чернетка.
+/// - З `cache` готові частини зберігаються в теку і беруться звідти під час повторного запуску.
+#[allow(clippy::too_many_arguments)]
+pub fn translate_cached(client: &Client, o: &Opts, tr: &Transcript, src: &str, tgt: &str, instruction: &str, context: &str,
+                        for_dubbing: bool, review: bool, cache: Option<&Path>, progress: &(dyn Fn(usize, usize) + Sync), cancel: &AtomicBool)
+                        -> Result<Translated, ApiError> {
     let mut out = tr.clone();
     out.language = tgt.to_string();
     out.title = format!("{} ({})", tr.title, tgt.to_uppercase());
-    let parts = chunks(tr, 9_000);
-    let total = parts.len() * if review { 2 } else { 1 };
-    // короткий огляд усього тексту для контексту кожної частини
+    let parts = chunks(tr, CHUNK_CHARS);
+    let total = parts.len();
     let overview: String = tr.plain_text().chars().take(6_000).collect();
-    let mut step = 0;
-    let mut prev_tail = String::new();
-    for (a, b) in parts.iter().copied() {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(ApiError { status: 0, message: crate::i18n::t("trn.cancelled").into() });
-        }
-        step += 1;
-        progress(step, total);
+    if let Some(c) = cache {
+        let _ = std::fs::create_dir_all(c);
+    }
+    let cancelled = || ApiError { status: 0, message: crate::i18n::t("trn.cancelled").into() };
+    let header = |a: usize| -> String {
         let mut p = String::new();
         let _ = writeln!(p, "Translate from {} into {}.\n", lang_name(src), lang_name(tgt));
         if !instruction.trim().is_empty() {
@@ -107,8 +142,9 @@ pub fn translate(client: &Client, o: &Opts, tr: &Transcript, src: &str, tgt: &st
             let _ = writeln!(p, "Context:\n<context>\n{}\n</context>\n", context.trim());
         }
         let _ = writeln!(p, "Beginning of the recording, for orientation only:\n<overview>\n{overview}\n</overview>\n");
-        if !prev_tail.is_empty() {
-            let _ = writeln!(p, "Previous translated segments, for continuity only (do not repeat them):\n{prev_tail}\n");
+        if a > 0 {
+            let prev: String = (a.saturating_sub(4)..a).map(|i| format!("{}\n", tr.segments[i].text)).collect();
+            let _ = writeln!(p, "The source text just before these segments, for continuity only (do not translate it):\n{prev}");
         }
         p.push_str("Rules:\n- Output one line per segment as `[n] translation`, same numbers and order; never merge, split or skip segments.\n\
 - Keep personal names as spoken; transliterate them properly for the target language. Keep acronyms as in the instructions.\n\
@@ -119,44 +155,131 @@ Keep each translation speakable within roughly that time: prefer concise natural
 - Remove filler words, false starts and repetitions of the speaker.\n");
         }
         p.push_str("\nSegments:\n");
-        for i in a..b {
+        p
+    };
+    // переклад набору сегментів з повторами, поділом і досиланням пропущених
+    let used = Mutex::new((0u64, 0u64));
+    let add = |r: &crate::genai::GenOut| { let mut u = used.lock().unwrap(); u.0 += r.tokens_in; u.1 += r.tokens_out; };
+    fn run_range(client: &Client, o: &Opts, tr: &Transcript, idx: &[usize], header: &dyn Fn(usize) -> String, for_dubbing: bool,
+                 add: &dyn Fn(&crate::genai::GenOut), cancel: &AtomicBool, depth: u32) -> Result<std::collections::BTreeMap<usize, String>, ApiError> {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(ApiError { status: 0, message: crate::i18n::t("trn.cancelled").into() });
+        }
+        let mut p = header(idx[0]);
+        for &i in idx {
             p.push_str(&seg_line(tr, i, for_dubbing));
         }
-        let r = client.generate(&o.model, TRANSLATE_SYSTEM, &p, false, &o.thinking)?;
-        used.0 += r.tokens_in;
-        used.1 += r.tokens_out;
-        let m = parse_numbered(&r.text);
-        for i in a..b {
-            if let Some(t) = m.get(&i).filter(|t| !t.is_empty()) {
-                out.segments[i].text = t.clone();
+        let thinking = if depth >= 2 { "low" } else { o.thinking.as_str() };
+        match client.generate(&o.model, TRANSLATE_SYSTEM, &p, false, thinking) {
+            Ok(r) => {
+                add(&r);
+                Ok(parse_numbered(&r.text).into_iter().filter(|(i, t)| idx.contains(i) && !t.trim().is_empty()).collect())
             }
-        }
-        if review {
-            step += 1;
-            progress(step, total);
-            let mut q = String::new();
-            let _ = writeln!(q, "Source language: {}. Target language: {}.\n", lang_name(src), lang_name(tgt));
-            if !instruction.trim().is_empty() {
-                let _ = writeln!(q, "Client instructions and terminology (mandatory):\n<instructions>\n{}\n</instructions>\n", instruction.trim());
-            }
-            q.push_str("For each segment you get the source (S) and the draft (T). Return the final translation of every segment as \
-`[n] text`, one per line, same numbers and order.\n\n");
-            for i in a..b {
-                let _ = writeln!(q, "[{i}] S: {}\n[{i}] T: {}", tr.segments[i].text, out.segments[i].text);
-            }
-            let r = client.generate(&o.model, REVIEW_SYSTEM, &q, false, &o.thinking)?;
-            used.0 += r.tokens_in;
-            used.1 += r.tokens_out;
-            for (i, t) in parse_numbered(&r.text) {
-                let t = t.trim_start_matches("T:").trim().to_string();
-                if i >= a && i < b && !t.is_empty() && !t.starts_with("S:") {
-                    out.segments[i].text = t;
+            Err(e) if e.status == 0 && e.message == crate::i18n::t("trn.cancelled") => Err(e),
+            Err(e) if depth < 3 && (e.retryable() || e.message.starts_with("empty response")) => {
+                log::warn!("translate {}–{}: {e}; splitting", idx[0], idx[idx.len() - 1]);
+                if idx.len() > 3 {
+                    let (l, r) = idx.split_at(idx.len() / 2);
+                    let mut m = run_range(client, o, tr, l, header, for_dubbing, add, cancel, depth + 1)?;
+                    m.extend(run_range(client, o, tr, r, header, for_dubbing, add, cancel, depth + 1)?);
+                    Ok(m)
+                } else {
+                    run_range(client, o, tr, idx, header, for_dubbing, add, cancel, depth + 1)
                 }
             }
+            Err(e) => Err(e),
         }
-        prev_tail = (b.saturating_sub(4)..b).map(|i| format!("[{i}] {}\n", out.segments[i].text)).collect();
     }
-    Ok((out, used))
+    let results: Mutex<Vec<Option<Vec<String>>>> = Mutex::new(vec![None; total]);
+    let failure: Mutex<Option<ApiError>> = Mutex::new(None);
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let done = std::sync::atomic::AtomicUsize::new(0);
+    let (missing, cached, review_failed) = (std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0));
+    progress(0, total);
+    std::thread::scope(|sc| {
+        for _ in 0..PARALLEL.min(total.max(1)) {
+            sc.spawn(|| loop {
+                let k = next.fetch_add(1, Ordering::Relaxed);
+                if k >= total || cancel.load(Ordering::Relaxed) || failure.lock().unwrap().is_some() {
+                    break;
+                }
+                let (a, b) = parts[k];
+                let key = chunk_key(o, tr, a, b, src, tgt, instruction, context, for_dubbing, review);
+                let file = cache.map(|c| c.join(format!("{key}.json")));
+                if let Some(v) = file.as_ref().and_then(|f| std::fs::read_to_string(f).ok()).and_then(|t| serde_json::from_str::<Vec<String>>(&t).ok()).filter(|v| v.len() == b - a) {
+                    results.lock().unwrap()[k] = Some(v);
+                    cached.fetch_add(1, Ordering::Relaxed);
+                    progress(done.fetch_add(1, Ordering::Relaxed) + 1, total);
+                    continue;
+                }
+                let idx: Vec<usize> = (a..b).collect();
+                let r = run_range(client, o, tr, &idx, &header, for_dubbing, &add, cancel, 0).and_then(|mut m| {
+                    // досилання пропущених
+                    let lost: Vec<usize> = idx.iter().copied().filter(|i| !m.contains_key(i)).collect();
+                    if !lost.is_empty() {
+                        if let Ok(more) = run_range(client, o, tr, &lost, &header, for_dubbing, &add, cancel, 2) {
+                            m.extend(more);
+                        }
+                    }
+                    Ok(m)
+                });
+                let mut m = match r {
+                    Ok(m) => m,
+                    Err(e) => { failure.lock().unwrap().get_or_insert(e); break; }
+                };
+                let mut texts: Vec<String> = (a..b).map(|i| m.remove(&i).unwrap_or_else(|| {
+                    missing.fetch_add(1, Ordering::Relaxed);
+                    tr.segments[i].text.clone()
+                })).collect();
+                if review && !cancel.load(Ordering::Relaxed) {
+                    let mut q = String::new();
+                    let _ = writeln!(q, "Source language: {}. Target language: {}.\n", lang_name(src), lang_name(tgt));
+                    if !instruction.trim().is_empty() {
+                        let _ = writeln!(q, "Client instructions and terminology (mandatory):\n<instructions>\n{}\n</instructions>\n", instruction.trim());
+                    }
+                    q.push_str("For each segment you get the source (S) and the draft (T). Return the final translation of every segment as \
+`[n] text`, one per line, same numbers and order.\n\n");
+                    for i in a..b {
+                        let _ = writeln!(q, "[{i}] S: {}\n[{i}] T: {}", tr.segments[i].text, texts[i - a]);
+                    }
+                    match client.generate(&o.model, REVIEW_SYSTEM, &q, false, &o.thinking) {
+                        Ok(r) => {
+                            add(&r);
+                            for (i, t) in parse_numbered(&r.text) {
+                                let t = t.trim_start_matches("T:").trim().to_string();
+                                if i >= a && i < b && !t.is_empty() && !t.starts_with("S:") {
+                                    texts[i - a] = t;
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            log::warn!("review {a}–{b}: {e}; keeping the draft");
+                            review_failed.fetch_add(1, Ordering::Relaxed);
+                        }
+                    }
+                }
+                if let Some(f) = &file {
+                    let _ = std::fs::write(f, serde_json::to_string(&texts).unwrap_or_default());
+                }
+                results.lock().unwrap()[k] = Some(texts);
+                progress(done.fetch_add(1, Ordering::Relaxed) + 1, total);
+            });
+        }
+    });
+    if let Some(e) = failure.into_inner().unwrap() {
+        return Err(e);
+    }
+    if cancel.load(Ordering::Relaxed) {
+        return Err(cancelled());
+    }
+    for (k, r) in results.into_inner().unwrap().into_iter().enumerate() {
+        let (a, _) = parts[k];
+        for (j, t) in r.ok_or_else(cancelled)?.into_iter().enumerate() {
+            out.segments[a + j].text = t;
+        }
+    }
+    Ok(Translated { transcript: out, used: used.into_inner().unwrap(), missing: missing.into_inner(), cached: cached.into_inner(),
+                    review_failed: review_failed.into_inner() })
 }
 
 #[derive(Clone, Debug, Default)]
@@ -244,8 +367,49 @@ pub fn plan(segs: &[Segment], lens: &[usize], max_speed: f32) -> Vec<(usize, f32
 }
 
 /// Озвучка перекладеного транскрипту у WAV 24 кГц. Повертає тривалість, с.
+/// Озвучка одного сегмента з кешем у `tmp` (повторний запуск не платить удруге) і повторами.
+/// Якщо голос за описом не спрацював, береться готовий голос.
+fn speak(client: &Client, o: &DubOpts, text: &str, voice: &str, tmp: &Path, cancel: &AtomicBool) -> Result<Vec<i16>, String> {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (&o.engine, &o.tts_model, &o.local_model, voice, &o.style, text).hash(&mut h);
+    let file = tmp.join(format!("seg_{:016x}.pcm", h.finish()));
+    if let Ok(b) = std::fs::read(&file) {
+        if !b.is_empty() {
+            return Ok(b.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]])).collect());
+        }
+    }
+    let mut last = String::new();
+    let fallback = if o.engine != "local" && o.designed.iter().any(|(_, v)| v == voice) { Some(o.voice.clone()) } else { None };
+    for attempt in 0..4 {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(crate::i18n::t("trn.cancelled").into());
+        }
+        let v = if attempt >= 2 { fallback.as_deref().unwrap_or(voice) } else { voice };
+        let r = if o.engine == "local" {
+            crate::vtx::local_tts(&o.local_url, &o.local_model, v, text)
+        } else {
+            client.tts(&o.tts_model, text, v, &o.style).map_err(|e| e.to_string())
+        };
+        match r {
+            Ok(pcm) if !pcm.is_empty() => {
+                let pcm = trim_silence(&pcm).to_vec();
+                let bytes: Vec<u8> = pcm.iter().flat_map(|s| s.to_le_bytes()).collect();
+                let _ = std::fs::write(&file, bytes);
+                return Ok(pcm);
+            }
+            Ok(_) => last = "empty audio".into(),
+            Err(e) => last = e,
+        }
+        std::thread::sleep(std::time::Duration::from_secs(2 + 3 * attempt as u64));
+    }
+    Err(last)
+}
+
+/// Озвучує сегменти й зводить доріжку. Повертає тривалість і кількість сегментів, які не вдалося озвучити
+/// (на їхньому місці тиша; завдання не зупиняється через окремі фрази).
 pub fn synthesize(client: &Client, o: &DubOpts, tr: &Transcript, out_wav: &Path, tmp: &Path,
-                  progress: &dyn Fn(usize, usize), cancel: &AtomicBool) -> Result<f64, String> {
+                  progress: &dyn Fn(usize, usize), cancel: &AtomicBool) -> Result<(f64, usize), String> {
     std::fs::create_dir_all(tmp).map_err(|e| e.to_string())?;
     let n = tr.segments.len();
     let spec = hound::WavSpec { channels: 1, sample_rate: TTS_RATE, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
@@ -255,6 +419,7 @@ pub fn synthesize(client: &Client, o: &DubOpts, tr: &Transcript, out_wav: &Path,
     let voices: Vec<String> = tr.segments.iter().map(|s| voice_for(o, &mut speakers, &s.speaker)).collect();
     const WINDOW: usize = 24;
     let mut overflow_cursor = 0usize;
+    let mut failed = 0usize;
     for w0 in (0..n).step_by(WINDOW) {
         if cancel.load(Ordering::Relaxed) {
             return Err(crate::i18n::t("trn.cancelled").into());
@@ -275,19 +440,29 @@ pub fn synthesize(client: &Client, o: &DubOpts, tr: &Transcript, out_wav: &Path,
                         break;
                     }
                     let text = tr.segments[i].text.trim();
-                    let r = if text.is_empty() { Ok(vec![]) } else if o.engine == "local" {
-                        crate::vtx::local_tts(&o.local_url, &o.local_model, &voices[i], text).map(|v| trim_silence(&v).to_vec())
-                    } else {
-                        client.tts(&o.tts_model, text, &voices[i], &o.style).map(|v| trim_silence(&v).to_vec()).map_err(|e| e.to_string())
-                    };
+                    let r = if text.is_empty() { Ok(vec![]) } else { speak(client, o, text, &voices[i], tmp, cancel) };
                     results.lock().unwrap()[i - w0] = Some(r);
                 });
             }
         });
         let res = Arc::try_unwrap(results).map_err(|_| "internal")?.into_inner().unwrap();
+        if cancel.load(Ordering::Relaxed) {
+            return Err(crate::i18n::t("trn.cancelled").into());
+        }
         let mut clips = vec![];
-        for r in res {
-            clips.push(r.unwrap_or_else(|| Err("cancelled".into()))?);
+        for (k, r) in res.into_iter().enumerate() {
+            match r.unwrap_or_else(|| Err("cancelled".into())) {
+                Ok(c) => clips.push(c),
+                Err(e) => {
+                    // один збій не зупиняє озвучку, але суцільні збої (ключ, ліміти) зупиняють
+                    log::warn!("tts segment {}: {e}", w0 + k);
+                    failed += 1;
+                    if failed > 5 && failed * 4 > w1 {
+                        return Err(e);
+                    }
+                    clips.push(vec![]);
+                }
+            }
         }
         // план для вікна з урахуванням уже записаного
         let lens: Vec<usize> = clips.iter().map(|c| c.len()).collect();
@@ -323,7 +498,7 @@ pub fn synthesize(client: &Client, o: &DubOpts, tr: &Transcript, out_wav: &Path,
     }
     w.finalize().map_err(|e| e.to_string())?;
     progress(n, n);
-    Ok(written as f64 / TTS_RATE as f64)
+    Ok((written as f64 / TTS_RATE as f64, failed))
 }
 
 /// Голоси за описом (Voice design) для мовців оригіналу. Голос не копіюється: модель описує його
@@ -533,5 +708,47 @@ mod tests {
         let s2 = String::from_utf8_lossy(&o.stdout);
         assert!(s2.contains("video") && s2.contains("audio,ukr") && !s2.contains("audio,eng") && s2.contains("subtitle,ukr"), "{s2}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn translates_in_parallel_with_split_and_cache() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        // відповідь перекладає кожен сегмент запиту; запити з понад трьома сегментами, що містять сегмент 7,
+        // повертаються порожніми (як недороблена довга генерація), тож частина має поділитися навпіл
+        let calls = Arc::new(AtomicUsize::new(0));
+        let c2 = calls.clone();
+        let base = crate::testutil::serve(Arc::new(move |_: &str, body: &str| {
+            c2.fetch_add(1, Ordering::SeqCst);
+            let v: serde_json::Value = serde_json::from_str(body).unwrap();
+            let text = v["contents"][0]["parts"][0]["text"].as_str().unwrap_or("").to_string();
+            let segs = text.split("Segments:\n").nth(1).unwrap_or("");
+            let ids: Vec<usize> = segs.lines().filter_map(|l| l.strip_prefix('[')?.split(']').next()?.parse().ok()).collect();
+            if ids.len() > 3 && ids.contains(&7) {
+                return (200, serde_json::json!({"candidates": [{"content": {"parts": []}, "finishReason": "MAX_TOKENS"}]}).to_string());
+            }
+            let out: String = ids.iter().map(|i| format!("[{i}] переклад {i}\n")).collect();
+            (200, serde_json::json!({"candidates": [{"content": {"parts": [{"text": out}]}, "finishReason": "STOP"}]}).to_string())
+        }));
+        let client = Client::with_base("k", &base);
+        let segs: Vec<Segment> = (0..40).map(|i| Segment { start: i as f64 * 3.0, end: i as f64 * 3.0 + 2.5, speaker: String::new(),
+                                                            text: format!("Sentence number {i} {}", "word ".repeat(60)) }).collect();
+        let tr = Transcript { segments: segs, timed: true, duration_s: 120.0, ..Default::default() };
+        let o = Opts { model: "m".into(), thinking: "high".into(), search: false };
+        let cache = std::env::temp_dir().join(format!("strila_trcache_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&cache);
+        let r = translate_cached(&client, &o, &tr, "en", "uk", "", "", true, false, Some(&cache), &|_, _| {}, &AtomicBool::new(false)).unwrap();
+        assert_eq!(r.missing, 0);
+        assert_eq!(r.cached, 0);
+        for (i, s) in r.transcript.segments.iter().enumerate() {
+            assert_eq!(s.text, format!("переклад {i}"));
+        }
+        let first = calls.load(Ordering::SeqCst);
+        // повторний запуск бере всі частини з кешу, без запитів
+        let r2 = translate_cached(&client, &o, &tr, "en", "uk", "", "", true, false, Some(&cache), &|_, _| {}, &AtomicBool::new(false)).unwrap();
+        assert_eq!(r2.cached, chunks(&tr, CHUNK_CHARS).len());
+        assert_eq!(calls.load(Ordering::SeqCst), first);
+        assert_eq!(r2.transcript.segments[7].text, "переклад 7");
+        let _ = std::fs::remove_dir_all(&cache);
     }
 }

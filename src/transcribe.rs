@@ -248,6 +248,8 @@ pub struct JobSpec {
     pub voice_model: String,
     /// примітки для журналу (наприклад, заміна виведеної моделі)
     pub notes: Vec<String>,
+    /// продовжити незавершене завдання з тим самим джерелом у його теці
+    pub resume: bool,
 }
 
 impl Default for JobSpec {
@@ -264,6 +266,7 @@ impl Default for JobSpec {
             translate_engine: "gemini".into(), local_llm_url: String::new(), local_llm_model: String::new(),
             cost_limit: 0.0, cost_per_min: 0.0, auto_mode: false,
             asr_model: String::new(), proof_model: String::new(), translate_model: String::new(), voice_model: String::new(), notes: vec![],
+            resume: false,
         }
     }
 }
@@ -514,6 +517,7 @@ impl Job {
         self.cancel.store(false, Ordering::Relaxed);
         self.resume.store(false, Ordering::Relaxed);
         let (st, cancel, resume) = (self.state.clone(), self.cancel.clone(), self.resume.clone());
+        let resumable = spec.resume && spec.folder.is_none() && source_key(&spec.source).is_some();
         std::thread::Builder::new().name("transcribe".into()).spawn(move || {
             let ctx = Ctx { st: &st, cancel: &cancel, resume: &resume };
             let r = run(&spec, &key, &ctx);
@@ -537,11 +541,137 @@ impl Job {
                 }
                 Err(e) => {
                     log::error!("transcribe: {e}");
-                    g.error = Some(e);
+                    let cancelled = e == crate::i18n::t("trn.cancelled");
+                    g.error = Some(if resumable && !cancelled && !e.contains(crate::i18n::t("wf.again")) {
+                        format!("{e}\n{}", crate::i18n::t("wf.resume_hint"))
+                    } else {
+                        e
+                    });
                 }
             }
         }).ok();
     }
+}
+
+/// Стан завдання в його теці (`job.json`): дає змогу продовжити незавершене завдання з того самого
+/// джерела, не завантажуючи, не розпізнаючи й не вичитуючи вдруге.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct JobMark {
+    pub source: String,
+    #[serde(default)]
+    pub media: Option<PathBuf>,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub uploader: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub duration_s: f64,
+    /// підпис налаштувань розпізнавання, з якими зроблено transcript.json
+    #[serde(default)]
+    pub asr_sig: String,
+    #[serde(default)]
+    pub proof_sig: String,
+    #[serde(default)]
+    pub glossary: Option<PathBuf>,
+    #[serde(default)]
+    pub done: bool,
+}
+
+impl JobMark {
+    fn path(folder: &Path) -> PathBuf {
+        folder.join("job.json")
+    }
+    pub fn load(folder: &Path) -> Option<Self> {
+        serde_json::from_str(&std::fs::read_to_string(Self::path(folder)).ok()?).ok()
+    }
+    fn save(&self, folder: &Path) {
+        let _ = std::fs::write(Self::path(folder), serde_json::to_string_pretty(self).unwrap_or_default());
+    }
+}
+
+/// Ключ джерела для пошуку незавершеного завдання.
+pub fn source_key(src: &Source) -> Option<String> {
+    match src {
+        Source::Url(u) => Some(u.trim().to_string()),
+        Source::File(p) => Some(std::fs::canonicalize(p).unwrap_or_else(|_| p.clone()).display().to_string()),
+        Source::Text { .. } => None,
+    }
+}
+
+/// Порівнюване джерело: для YouTube лише ідентифікатор відео (посилання бувають у різних формах).
+pub fn norm_source(s: &str) -> String {
+    let t = s.trim();
+    let low = t.to_ascii_lowercase();
+    if low.contains("youtu") {
+        let id = t.split(['?', '&']).find_map(|p| p.strip_prefix("v=")).map(String::from).or_else(|| {
+            ["youtu.be/", "/shorts/", "/live/", "/embed/"].iter().find_map(|m| t.split_once(m).map(|(_, r)| r.split(['?', '&', '/', '#']).next().unwrap_or("").to_string()))
+        });
+        if let Some(id) = id.filter(|i| i.len() >= 6) {
+            return format!("yt:{id}");
+        }
+    }
+    t.to_string()
+}
+
+/// Найновіша незавершена тека завдання з тим самим джерелом.
+pub fn find_unfinished(out_root: &Path, key: &str) -> Option<(PathBuf, JobMark)> {
+    let dir = out_root.join("Transcripts");
+    let mut best: Option<(std::time::SystemTime, PathBuf, JobMark)> = None;
+    for e in std::fs::read_dir(dir).ok()?.flatten() {
+        let p = e.path();
+        let Some(m) = JobMark::load(&p).or_else(|| legacy_mark(&p, key)) else { continue };
+        if m.done || norm_source(&m.source) != norm_source(key) {
+            continue;
+        }
+        let t = std::fs::metadata(JobMark::path(&p)).and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH);
+        if best.as_ref().is_none_or(|b| t > b.0) {
+            best = Some((t, p, m));
+        }
+    }
+    best.map(|(_, p, m)| (p, m))
+}
+
+/// Тека завдання попередніх версій (без job.json): джерело з source_info.txt, транскрипт є, готового відео немає.
+/// Її результати вважаються зробленими з поточними налаштуваннями.
+fn legacy_mark(dir: &Path, key: &str) -> Option<JobMark> {
+    let info = std::fs::read_to_string(dir.join("source_info.txt")).ok()?;
+    let lines: Vec<&str> = info.lines().collect();
+    if lines.get(2).map(|l| norm_source(l)) != Some(norm_source(key)) || !dir.join("transcript.json").is_file() {
+        return None;
+    }
+    let files: Vec<PathBuf> = std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).collect();
+    let has_video = files.iter().any(|f| {
+        let n = f.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        let ext = f.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+        n.len() > 7 && n.as_bytes()[n.len() - ext.len() - 4] == b'_' && matches!(ext.as_str(), "mp4" | "mkv" | "m4a")
+    });
+    if has_video {
+        return None;
+    }
+    let media = std::fs::read_dir(dir.join("_work")).ok().map(|rd| {
+        rd.flatten().map(|e| e.path()).filter(|p| {
+            matches!(p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase().as_str(), "mkv" | "mp4" | "webm" | "m4a" | "opus" | "mp3")
+        }).max_by_key(|p| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0))
+    }).flatten();
+    let glossary = files.iter().find(|f| {
+        let n = f.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        n.starts_with("glossary_") && n.ends_with(".txt") && !n.contains("_draft")
+    }).cloned();
+    Some(JobMark {
+        source: key.to_string(), media, title: lines.first().unwrap_or(&"").to_string(), uploader: lines.get(1).unwrap_or(&"").to_string(),
+        url: key.to_string(), description: lines.get(4..).map(|l| l.join("\n")).unwrap_or_default(), duration_s: 0.0,
+        asr_sig: LEGACY.into(), proof_sig: LEGACY.into(), glossary, done: false,
+    })
+}
+
+const LEGACY: &str = "legacy";
+
+fn load_transcript(path: &Path) -> Option<Transcript> {
+    serde_json::from_str::<Transcript>(&std::fs::read_to_string(path).ok()?).ok().filter(|t| !t.segments.is_empty())
 }
 
 fn run(spec: &JobSpec, key: &str, ctx: &Ctx) -> Result<(), String> {
@@ -580,8 +710,24 @@ fn run(spec: &JobSpec, key: &str, ctx: &Ctx) -> Result<(), String> {
         Source::Text { title, .. } => title.clone(),
     };
     let stamp = chrono::Local::now().format("%Y-%m-%d_%H-%M");
-    let folder = spec.folder.clone().unwrap_or_else(|| spec.out_root.join("Transcripts").join(format!("{stamp}_{}", slug(&title))));
+    let mut folder = spec.folder.clone().unwrap_or_else(|| spec.out_root.join("Transcripts").join(format!("{stamp}_{}", slug(&title))));
+    let skey = source_key(&spec.source);
+    let mut mark = JobMark { source: skey.clone().unwrap_or_default(), ..Default::default() };
+    if let (true, None, Some(k)) = (spec.resume, &spec.folder, &skey) {
+        if let Some((dir, m)) = find_unfinished(&spec.out_root, k) {
+            ctx.note(tf("wf.resumed", &[&dir.file_name().unwrap_or_default().to_string_lossy()]));
+            folder = dir;
+            mark = m;
+        }
+    }
     std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+    if skey.is_some() {
+        mark.save(&folder);
+    }
+    // підписи налаштувань: результат етапу береться з попереднього запуску лише за тих самих налаштувань
+    let asr_sig = format!("{}|{}|{}|{}|{}|{}|{}", spec.engine, if spec.engine == "whisper" { &spec.whisper_model } else { spec.asr() },
+                          spec.diarization, spec.timestamps, spec.smart, spec.language_codes.join(","), spec.vocabulary.join(","));
+    let proof_sig = format!("{}|{}|{}|{}|{asr_sig}", spec.proof(), spec.thinking, spec.search, spec.auto_glossary);
     ctx.st.lock().unwrap().folder = Some(folder.clone());
     let tmp = folder.join("_work");
 
@@ -591,6 +737,13 @@ fn run(spec: &JobSpec, key: &str, ctx: &Ctx) -> Result<(), String> {
     } else {
         // 1. джерело
         let (input, info) = match &spec.source {
+            Source::Url(_) if mark.media.as_ref().is_some_and(|m| m.is_file()) => {
+                let p = mark.media.clone().unwrap();
+                ctx.step("download", crate::vtx::StepState::Done);
+                ctx.step_note("download", t("wf.reused").into());
+                (p, MediaInfo { title: mark.title.clone(), description: mark.description.clone(), uploader: mark.uploader.clone(),
+                                url: mark.url.clone(), duration_s: mark.duration_s })
+            }
             Source::Url(u) => {
                 ctx.stage(t("trn.st_download").into(), 0.0);
                 ctx.step("download", crate::vtx::StepState::Running);
@@ -602,6 +755,12 @@ fn run(spec: &JobSpec, key: &str, ctx: &Ctx) -> Result<(), String> {
                 ctx.note(tf("trn.downloaded", &[&mi.title, &(std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0) / 1_048_576)]));
                 ctx.step("download", crate::vtx::StepState::Done);
                 ctx.step_note("download", format!("{} MB", std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0) / 1_048_576));
+                if spec.dub || spec.keep_audio {
+                    mark.media = Some(p.clone());
+                    (mark.title, mark.url, mark.uploader, mark.description, mark.duration_s) =
+                        (mi.title.clone(), mi.url.clone(), mi.uploader.clone(), mi.description.clone(), mi.duration_s);
+                    mark.save(&folder);
+                }
                 (p, mi)
             }
             Source::File(p) => (p.clone(), MediaInfo { title: title.clone(), ..Default::default() }),
@@ -610,9 +769,14 @@ fn run(spec: &JobSpec, key: &str, ctx: &Ctx) -> Result<(), String> {
         ctx.check()?;
         let title = if info.title.is_empty() { title.clone() } else { info.title.clone() };
         let total = media::duration(&input).unwrap_or(info.duration_s);
+        let reused = (mark.asr_sig == asr_sig || mark.asr_sig == LEGACY).then(|| load_transcript(&folder.join("transcript.json"))).flatten();
         ctx.step("asr", crate::vtx::StepState::Running);
         ctx.step_note("asr", hms(total));
-        if local {
+        if let Some(tr) = reused {
+            ctx.note(t("wf.reused_asr").into());
+            media_input = Some(input.clone());
+            tr
+        } else if local {
             let tr = transcribe_local(spec, ctx, &input, &title, &info, total)?;
             media_input = Some(input.clone());
             ctx.files(tr.save(&folder, ""));
@@ -686,6 +850,10 @@ fn run(spec: &JobSpec, key: &str, ctx: &Ctx) -> Result<(), String> {
     }
     ctx.step("asr", crate::vtx::StepState::Done);
     ctx.step_note("asr", tf("wf.segments", &[&transcript.segments.len(), &hms(transcript.duration_s)]));
+    if skey.is_some() && mark.asr_sig != asr_sig {
+        mark.asr_sig = asr_sig.clone();
+        mark.save(&folder);
+    }
 
     // 3a. глосарій термінів цього відео, пауза для перевірки, межа витрат
     let translating = spec.translate || spec.dub;
@@ -701,15 +869,26 @@ fn run(spec: &JobSpec, key: &str, ctx: &Ctx) -> Result<(), String> {
             topic.push_str(&format!("\n{}", meta.chars().take(3000).collect::<String>()));
         }
         let path = folder.join(format!("glossary_{src_lang}-{}.txt", spec.target_lang));
-        match refine::build_glossary(&client, &spec.gloss_model, &topic, &src_lang, &spec.target_lang, &transcript.plain_text(),
-                                     spec.gloss_search, 150) {
+        let prior = mark.glossary.as_ref().filter(|g| **g == path && path.is_file()).is_some();
+        let built = if prior {
+            ctx.note(t("wf.reused_glossary").into());
+            ctx.step("review", crate::vtx::StepState::Done);
+            ctx.step_note("review", t("wf.reused").into());
+            Ok((std::fs::read_to_string(&path).unwrap_or_default(), 0, (0, 0)))
+        } else {
+            refine::build_glossary(&client, &spec.gloss_model, &topic, &src_lang, &spec.target_lang, &transcript.plain_text(),
+                                   spec.gloss_search, 150)
+        };
+        match built {
             Ok((text, n, used)) => {
                 ctx.tokens(used.0, used.1);
                 std::fs::write(&path, text).map_err(|e| e.to_string())?;
                 ctx.files(vec![path.clone()]);
                 ctx.step("glossary", crate::vtx::StepState::Done);
                 ctx.step_note("glossary", tf("wf.terms", &[&n]));
-                if spec.auto_mode {
+                if prior {
+                    ctx.step_note("glossary", t("wf.reused").into());
+                } else if spec.auto_mode {
                     // автоматична перевірка глосарія моделлю замість людини
                     ctx.check()?;
                     ctx.step("review", crate::vtx::StepState::Running);
@@ -735,6 +914,10 @@ fn run(spec: &JobSpec, key: &str, ctx: &Ctx) -> Result<(), String> {
                     ctx.stage(t("wf.st_review").into(), 0.72);
                     ctx.note(t("wf.review_note").into());
                     ctx.wait("review", Some(path.clone()))?;
+                }
+                if skey.is_some() && !prior {
+                    mark.glossary = Some(path.clone());
+                    mark.save(&folder);
                 }
                 let (instr, info) = crate::config::build_instruction(&crate::config::InstructionInput {
                     src: &src_lang, tgt: &spec.target_lang, glossary_left: &src_lang, text: "", glossary: "", file: &path.display().to_string(),
@@ -777,7 +960,17 @@ fn run(spec: &JobSpec, key: &str, ctx: &Ctx) -> Result<(), String> {
     if let Ok(meta) = std::fs::read_to_string(folder.join("source_info.txt")) {
         context = format!("{context}\n\nSource metadata:\n{meta}");
     }
-    let text_for_summary = if spec.proofread {
+    let prior_proof = if spec.proofread && (mark.proof_sig == proof_sig || mark.proof_sig == LEGACY) {
+        load_transcript(&folder.join("transcript_corrected.json"))
+    } else {
+        None
+    };
+    let text_for_summary = if let Some(c) = prior_proof {
+        ctx.note(t("wf.reused_proof").into());
+        ctx.step("proofread", crate::vtx::StepState::Done);
+        ctx.step_note("proofread", t("wf.reused").into());
+        c
+    } else if spec.proofread {
         ctx.check()?;
         ctx.step("proofread", crate::vtx::StepState::Running);
         ctx.stage(t("trn.st_context").into(), 0.72);
@@ -793,6 +986,10 @@ fn run(spec: &JobSpec, key: &str, ctx: &Ctx) -> Result<(), String> {
         ctx.files(f);
         ctx.st.lock().unwrap().preview = corrected.to_txt().chars().take(20_000).collect();
         ctx.step("proofread", crate::vtx::StepState::Done);
+        if skey.is_some() {
+            mark.proof_sig = proof_sig.clone();
+            mark.save(&folder);
+        }
         corrected
     } else {
         transcript
@@ -824,10 +1021,20 @@ fn run(spec: &JobSpec, key: &str, ctx: &Ctx) -> Result<(), String> {
                 crate::vtx::translate_local(&spec.local_llm_url, &spec.local_llm_model, &text_for_summary, &src, &tgt, &instruction, &prog, ctx.cancel)
                     .map_err(|e| tf("wf.local_failed", &[&spec.local_llm_url, &e]))?
             } else {
-                let (tr, used) = crate::dub::translate(&client, &opts, &text_for_summary, &src, &tgt, &instruction, &context, spec.dub,
-                    spec.review, &prog, ctx.cancel).map_err(|e| e.to_string())?;
-                ctx.tokens(used.0, used.1);
-                tr
+                let r = crate::dub::translate_cached(&client, &opts, &text_for_summary, &src, &tgt, &instruction, &context, spec.dub,
+                    spec.review, Some(&tmp.join("translate")), &prog, ctx.cancel)
+                    .map_err(|e| tf("wf.translate_failed", &[&e]))?;
+                ctx.tokens(r.used.0, r.used.1);
+                if r.cached > 0 {
+                    ctx.note(tf("wf.reused_chunks", &[&r.cached]));
+                }
+                if r.missing > 0 {
+                    ctx.note(tf("wf.missing_segments", &[&r.missing]));
+                }
+                if r.review_failed > 0 {
+                    ctx.note(tf("wf.review_partial", &[&r.review_failed]));
+                }
+                r.transcript
             };
             ctx.step("translate", crate::vtx::StepState::Done);
             ctx.files(translated.save(&folder, &format!("_{tgt}")));
@@ -864,11 +1071,15 @@ fn run(spec: &JobSpec, key: &str, ctx: &Ctx) -> Result<(), String> {
                     ctx.stage(t("trn.st_tts").into(), 0.9);
                     let wav = tmp.join(format!("dub_{tgt}.wav"));
                     let n = translated.segments.len();
-                    crate::dub::synthesize(&client, &dub_opts, &translated, &wav, &tmp.join("tts"),
+                    let (_, tts_failed) = crate::dub::synthesize(&client, &dub_opts, &translated, &wav, &tmp.join("tts"),
                         &|i, _| {
                             ctx.stage(tf("trn.st_tts_n", &[&i, &n]), 0.9 + 0.07 * i as f32 / n.max(1) as f32);
                             ctx.step_progress("tts", i as f32 / n.max(1) as f32);
                         }, ctx.cancel).map_err(|e| if dub_opts.engine == "local" { tf("wf.local_failed", &[&dub_opts.local_url, &e]) } else { e })?;
+                    if tts_failed > 0 {
+                        ctx.note(tf("wf.tts_partial", &[&tts_failed]));
+                        ctx.step_note("tts", tf("wf.tts_partial", &[&tts_failed]));
+                    }
                     ctx.step("tts", crate::vtx::StepState::Done);
                     ctx.check()?;
                     ctx.step("background", crate::vtx::StepState::Running);
@@ -898,6 +1109,10 @@ fn run(spec: &JobSpec, key: &str, ctx: &Ctx) -> Result<(), String> {
                     ctx.note(tf("trn.dub_done", &[&out.file_name().unwrap_or_default().to_string_lossy()]));
                     ctx.step("mux", crate::vtx::StepState::Done);
                     ctx.files(vec![out]);
+                    if skey.is_some() {
+                        mark.done = true;
+                        mark.save(&folder);
+                    }
                 } else {
                     ctx.note(t("trn.dub_no_media").into());
                 }
@@ -927,6 +1142,10 @@ fn run(spec: &JobSpec, key: &str, ctx: &Ctx) -> Result<(), String> {
     let (ti, to) = { let g = ctx.st.lock().unwrap(); (g.tokens_in, g.tokens_out) };
     if ti + to > 0 {
         ctx.note(tf("trn.tokens", &[&ti, &to]));
+    }
+    if skey.is_some() && !mark.done {
+        mark.done = true;
+        mark.save(&folder);
     }
     Ok(())
 }
@@ -1012,5 +1231,134 @@ mod tests {
         let out = std::fs::read_to_string(dir.join("transcript_uk.txt")).unwrap();
         assert!(out.contains("UK: Hello there."), "{out}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Наскрізний конвеєр перекладу відео з підставним Gemini: файл → розпізнавання → глосарій → вичитка →
+    /// переклад (з продовженням генерації) → озвучка → відео. Перший запуск падає на перекладі,
+    /// другий продовжує з того самого місця й не повторює розпізнавання та глосарій.
+    #[test]
+    fn video_pipeline_resumes_and_produces_video() {
+        use serde_json::{json, Value};
+        use std::sync::atomic::{AtomicBool as AB, AtomicUsize, Ordering as O};
+        use std::sync::{Arc, OnceLock};
+        let Some(ff) = crate::tools::find(crate::tools::Tool::Ffmpeg) else { return };
+        let root = std::env::temp_dir().join(format!("strila_e2e_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let video = root.join("demo clip.mp4");
+        let ok = std::process::Command::new(&ff).args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=160x120:rate=10",
+            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-t", "8", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest"])
+            .arg(&video).status().map(|s| s.success()).unwrap_or(false);
+        if !ok { return; }
+
+        let fail_translate = Arc::new(AB::new(true));
+        let (asr_calls, gloss_calls, tts_calls, hops) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let base_cell: Arc<OnceLock<String>> = Arc::new(OnceLock::new());
+        let wav: Vec<u8> = {
+            let mut w = std::io::Cursor::new(vec![]);
+            let mut ww = hound::WavWriter::new(&mut w, hound::WavSpec { channels: 1, sample_rate: 24000, bits_per_sample: 16, sample_format: hound::SampleFormat::Int }).unwrap();
+            for i in 0..12000 { ww.write_sample(((i as f32 * 0.07).sin() * 6000.0) as i16).unwrap(); }
+            ww.finalize().unwrap();
+            w.into_inner()
+        };
+        let (ft, ac, gc, tc, hc, bc) = (fail_translate.clone(), asr_calls.clone(), gloss_calls.clone(), tts_calls.clone(), hops.clone(), base_cell.clone());
+        let base = crate::testutil::serve(Arc::new(move |req: &str, body: &str| {
+            use base64::Engine as _;
+            let v: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+            let ok = |x: Value| (200u16, x.to_string());
+            let text = |t: String| ok(json!({"candidates": [{"content": {"parts": [{"text": t}]}, "finishReason": "STOP"}]}));
+            if req.starts_with("POST /upload/v1beta/files") {
+                return (200, format!("@@x-goog-upload-url: {}/upload-target\n{{}}", bc.get().unwrap()));
+            }
+            if req.starts_with("POST /upload-target") {
+                return ok(json!({"file": {"name": "files/a1", "uri": "https://example.org/files/a1", "mimeType": "audio/ogg", "state": "ACTIVE"}}));
+            }
+            if req.starts_with("DELETE") || req.starts_with("GET") {
+                return ok(json!({}));
+            }
+            if v["generationConfig"]["responseModalities"][0] == "AUDIO" {
+                tc.fetch_add(1, O::SeqCst);
+                return ok(json!({"candidates": [{"content": {"parts": [{"inlineData": {"mimeType": "audio/wav",
+                    "data": base64::engine::general_purpose::STANDARD.encode(&wav)}}]}}]}));
+            }
+            if v["generationConfig"]["audioTranscriptionConfig"].is_object() {
+                ac.fetch_add(1, O::SeqCst);
+                let seg = |t: &str, a: f64| json!({"text": t, "audioTranscription": {"languageCode": "en-US", "words": [
+                    {"word": t.split(' ').next().unwrap(), "startOffset": format!("{a}s"), "endOffset": format!("{}s", a + 0.8)},
+                    {"word": t.split(' ').nth(1).unwrap(), "startOffset": format!("{}s", a + 0.9), "endOffset": format!("{}s", a + 1.8)}]}});
+                return ok(json!({"candidates": [{"content": {"parts": [seg("Hello world.", 0.5), seg("Solar panels.", 3.0), seg("Thank you.", 5.5)]}}]}));
+            }
+            let sys = v["systemInstruction"]["parts"][0]["text"].as_str().unwrap_or("");
+            let user = v["contents"][0]["parts"][0]["text"].as_str().unwrap_or("").to_string();
+            let numbered = |src: &str, f: &dyn Fn(&str) -> String| -> String {
+                src.lines().filter_map(|l| {
+                    let (n, rest) = l.strip_prefix('[')?.split_once(']')?;
+                    let n: usize = n.parse().ok()?;
+                    Some(format!("[{n}] {}\n", f(rest.trim())))
+                }).collect()
+            };
+            if sys.contains("terminologist preparing glossaries") {
+                gc.fetch_add(1, O::SeqCst);
+                return text(json!({"terms": [{"src": "solar panel", "tgt": "сонячна панель"}]}).to_string());
+            }
+            if sys.contains("senior conference translator") {
+                if ft.load(O::SeqCst) {
+                    return (400, json!({"error": {"code": 400, "message": "boom", "status": "INVALID_ARGUMENT"}}).to_string());
+                }
+                let segs = user.split("Segments:\n").nth(1).unwrap_or("").to_string();
+                let out = numbered(&segs, &|_| "переклад фрази".into());
+                // довга генерація: перша частина з токеном продовження, решта після нього
+                if v["continuationToken"].is_null() {
+                    hc.fetch_add(1, O::SeqCst);
+                    let cut = out.find('\n').map(|i| i + 1).unwrap_or(out.len());
+                    return ok(json!({"candidates": [{"content": {"parts": [{"text": &out[..cut]}]}, "finishReason": "CONTINUATION", "continuationToken": "tok"}]}));
+                }
+                let cut = out.find('\n').map(|i| i + 1).unwrap_or(out.len());
+                return text(out[cut..].to_string());
+            }
+            if sys.contains("correct ASR transcripts") {
+                return text(numbered(&user, &|t| t.to_string()));
+            }
+            text("{}".into())
+        }));
+        base_cell.set(base.clone()).unwrap();
+        *crate::genai::TEST_BASE.lock().unwrap() = Some(base);
+
+        let spec = JobSpec { source: Source::File(video.clone()), out_root: root.clone(), timestamps: true, proofread: true, translate: true,
+            dub: true, target_lang: "uk".into(), auto_glossary: true, gloss_model: "m".into(), text_model: "m".into(), resume: true,
+            dub_opts: crate::dub::DubOpts { tts_model: "tts".into(), voice: "Kore".into(), max_speed: 1.3, engine: "gemini".into(), ..Default::default() },
+            ..Default::default() };
+        let go = |spec: &JobSpec| -> (Result<(), String>, JobState) {
+            let st = Mutex::new(JobState { steps: crate::vtx::plan(spec), ..Default::default() });
+            let (c, r) = (AtomicBool::new(false), AtomicBool::new(false));
+            let res = run(spec, "test-key", &Ctx { st: &st, cancel: &c, resume: &r });
+            (res, st.into_inner().unwrap())
+        };
+        // 1. переклад падає: відео немає, але розпізнавання, глосарій і вичитка збережені
+        let (r1, s1) = go(&spec);
+        let err = r1.unwrap_err();
+        assert!(err.contains("boom"), "{err}");
+        let folder = s1.folder.clone().unwrap();
+        assert!(folder.join("transcript.json").is_file() && folder.join("transcript_corrected.json").is_file());
+        assert!(!JobMark::load(&folder).unwrap().done);
+        assert_eq!((asr_calls.load(O::SeqCst), gloss_calls.load(O::SeqCst)), (1, 1));
+        // 2. повторний запуск продовжує в тій самій теці й доводить до відео
+        fail_translate.store(false, O::SeqCst);
+        let (r2, s2) = go(&spec);
+        crate::genai::TEST_BASE.lock().unwrap().take();
+        r2.unwrap_or_else(|e| panic!("{e}\n{}", s2.log.join("\n")));
+        assert_eq!(s2.folder.as_ref(), Some(&folder));
+        assert_eq!((asr_calls.load(O::SeqCst), gloss_calls.load(O::SeqCst)), (1, 1), "recognition and glossary must be reused");
+        assert!(hops.load(O::SeqCst) >= 1, "continuation path was exercised");
+        assert!(tts_calls.load(O::SeqCst) >= 3);
+        let out: Vec<PathBuf> = std::fs::read_dir(&folder).unwrap().flatten().map(|e| e.path())
+            .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.ends_with("_uk.mp4") || n.ends_with("_uk.mkv"))).collect();
+        assert_eq!(out.len(), 1, "{:?}", std::fs::read_dir(&folder).unwrap().flatten().map(|e| e.file_name()).collect::<Vec<_>>());
+        assert!(std::fs::metadata(&out[0]).unwrap().len() > 10_000);
+        let tr: Transcript = serde_json::from_str(&std::fs::read_to_string(folder.join("transcript_uk.json")).unwrap()).unwrap();
+        assert!(tr.segments.iter().all(|s| s.text == "переклад фрази"), "{:?}", tr.segments);
+        assert!(JobMark::load(&folder).unwrap().done);
+        assert!(s2.steps.iter().filter(|s| s.id == "mux").all(|s| s.state == crate::vtx::StepState::Done));
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
