@@ -34,6 +34,8 @@ pub enum EngineEvent {
     Status(String, Level),
     Log(String),
     Text(Ch, String),
+    /// Мова, яку модель розпізнала у вхідному мовленні (inputTranscription.languageCode).
+    Lang(String),
     Audio(Vec<u8>, u32),
 }
 
@@ -275,6 +277,29 @@ pub fn stream_end_message() -> String {
     json!({"realtimeInput": {"audioStreamEnd": true}}).to_string()
 }
 
+/// Базовий код мови: "uk-UA" → "uk", "EN" → "en".
+pub fn base_lang(code: &str) -> String {
+    code.trim().split(['-', '_']).next().unwrap_or("").to_ascii_lowercase()
+}
+
+/// Чи пишеться мова кирилицею (для здогадки, коли модель не назвала мову).
+fn cyrillic_lang(l: &str) -> bool {
+    matches!(l, "uk" | "ru" | "bg" | "sr" | "mk" | "be" | "kk" | "ky" | "mn" | "tg")
+}
+
+/// Мова фрагмента тексту з пари (a, b) за письмом; None, якщо обидві мови одного письма або тексту замало.
+pub fn guess_lang(text: &str, a: &str, b: &str) -> Option<String> {
+    let (ca, cb) = (cyrillic_lang(a), cyrillic_lang(b));
+    if ca == cb { return None; }
+    let (mut cyr, mut lat) = (0usize, 0usize);
+    for ch in text.chars() {
+        if ('\u{0400}'..='\u{04FF}').contains(&ch) { cyr += 1 } else if ch.is_ascii_alphabetic() { lat += 1 }
+    }
+    if cyr + lat < 3 { return None; }
+    let is_cyr = cyr * 2 > cyr + lat;
+    Some(if is_cyr == ca { a } else { b }.to_string())
+}
+
 fn get<'a>(v: &'a Value, camel: &str, snake: &str) -> Option<&'a Value> {
     v.get(camel).or_else(|| v.get(snake))
 }
@@ -284,6 +309,8 @@ fn get<'a>(v: &'a Value, camel: &str, snake: &str) -> Option<&'a Value> {
 pub struct ServerMsg {
     pub setup_complete: bool,
     pub src_text: Option<String>,
+    /// Розпізнана мова вхідного мовлення, базовий код (uk, en…).
+    pub src_lang: Option<String>,
     pub tgt_text: Option<String>,
     pub audio: Vec<(Vec<u8>, u32)>,
     pub go_away: Option<String>,
@@ -296,8 +323,11 @@ pub fn parse_server(raw: &[u8]) -> Result<ServerMsg, String> {
     let v: Value = serde_json::from_slice(raw).map_err(|e| e.to_string())?;
     let mut m = ServerMsg { setup_complete: get(&v, "setupComplete", "setup_complete").is_some(), ..Default::default() };
     if let Some(sc) = get(&v, "serverContent", "server_content") {
-        if let Some(tx) = get(sc, "inputTranscription", "input_transcription").and_then(|x| x.get("text")).and_then(|x| x.as_str()) {
-            m.src_text = Some(tx.to_string());
+        if let Some(it) = get(sc, "inputTranscription", "input_transcription") {
+            if let Some(tx) = it.get("text").and_then(|x| x.as_str()) {
+                m.src_text = Some(tx.to_string());
+            }
+            m.src_lang = get(it, "languageCode", "language_code").and_then(|x| x.as_str()).map(base_lang).filter(|l| !l.is_empty());
         }
         if let Some(tx) = get(sc, "outputTranscription", "output_transcription").and_then(|x| x.get("text")).and_then(|x| x.as_str()) {
             m.tgt_text = Some(tx.to_string());
@@ -503,6 +533,7 @@ async fn open_conn(ep: &Endpoint, setup: String, ctx: &Ctx) -> Result<Conn, Stri
             if let Some(h) = p.new_handle {
                 *handle.lock().unwrap() = Some(h);
             }
+            if let Some(l) = p.src_lang { let _ = ev.send(EngineEvent::Lang(l)); }
             if let Some(s) = p.src_text { let _ = ev.send(EngineEvent::Text(Ch::Src, s)); }
             if let Some(s) = p.tgt_text { let _ = ev.send(EngineEvent::Text(Ch::Tgt, s)); }
             for (a, rate) in p.audio {
@@ -961,6 +992,12 @@ mod tests {
         assert_eq!(m.src_text.as_deref(), Some(" Hello"));
         assert_eq!(m.tgt_text.as_deref(), Some(" Привіт"));
         assert_eq!(m.audio[0], (vec![1, 2], 24000));
+        assert_eq!(m.src_lang, None);
+        let l = parse_server(r#"{"serverContent":{"inputTranscription":{"text":"Добрий день","languageCode":"uk-UA"}}}"#.as_bytes()).unwrap();
+        assert_eq!(l.src_lang.as_deref(), Some("uk"));
+        assert_eq!(guess_lang("середній бал 91", "en", "uk").as_deref(), Some("uk"));
+        assert_eq!(guess_lang("average score", "en", "uk").as_deref(), Some("en"));
+        assert_eq!(guess_lang("score", "en", "pl"), None);
         let g = parse_server(br#"{"goAway":{"timeLeft":"5s"}}"#).unwrap();
         assert!(g.go_away.is_some());
         let h = parse_server(br#"{"sessionResumptionUpdate":{"newHandle":"abc","resumable":true}}"#).unwrap();

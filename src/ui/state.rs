@@ -45,6 +45,8 @@ pub struct Live {
     pub meeting_view: bool,
     /// іде живе розпізнавання наради
     pub meeting_live: bool,
+    /// іде режим «лише субтитри»
+    pub captions: bool,
 }
 
 impl Default for Live {
@@ -66,6 +68,7 @@ impl Default for Live {
             partial_rev: [false, false],
             meeting_view: false,
             meeting_live: false,
+            captions: false,
         }
     }
 }
@@ -113,6 +116,8 @@ pub struct Shared {
     pub meeting_segs: Mutex<Option<Arc<Mutex<Vec<crate::transcribe::Segment>>>>>,
     /// зупинка запису ще триває (зведення доріжок, останні фрази)
     pub meeting_busy: std::sync::atomic::AtomicBool,
+    /// режим «лише субтитри»: живе розпізнавання без перекладу й без запису звуку
+    pub captions: Mutex<Option<crate::meeting::Recorder>>,
     pub dialogue: Arc<Mutex<DialogueStore>>,
     pub secrets: Arc<Secrets>,
     pub restart_pending: AtomicBool,
@@ -142,6 +147,7 @@ impl Shared {
             meeting_done: Mutex::new(None),
             meeting_segs: Mutex::new(None),
             meeting_busy: Default::default(),
+            captions: Mutex::new(None),
             dialogue: Arc::new(Mutex::new(DialogueStore::new(root))),
             secrets: Arc::new(Secrets::new()),
             restart_pending: AtomicBool::new(false),
@@ -286,6 +292,10 @@ impl Shared {
                 }).ok();
             }
             None => {
+                if self.captions_on() {
+                    self.status(t("meet.cap_busy").into(), Level::Warn);
+                    return;
+                }
                 let s = self.settings.lock().unwrap().clone();
                 let folder = crate::meeting::new_folder(std::path::Path::new(&s.output_dir));
                 if let Err(e) = std::fs::create_dir_all(&folder) {
@@ -315,33 +325,7 @@ impl Shared {
                 let status: crate::livetx::OnStatus = Arc::new(move |m, l| {
                     if let Some(sh) = weak.upgrade() { sh.status(m, l); }
                 });
-                let lang: Option<String> = match s.trn_language.as_str() {
-                    "uk" | "en" => Some(s.trn_language.clone()),
-                    _ => None,
-                };
-                let live: Option<Arc<dyn crate::livetx::Feeder>> = match s.meet_live.as_str() {
-                    "gemini" => {
-                        let (s2, secrets) = (s.clone(), self.secrets.clone());
-                        let ep: Arc<dyn Fn(&str) -> Result<crate::gemini::Endpoint, String> + Send + Sync> = Arc::new(move |model: &str| {
-                            let mut x = s2.clone();
-                            x.model = model.to_string();
-                            crate::gemini::build_endpoint(&x, &secrets).map_err(|e| e.to_string())
-                        });
-                        let langs: Vec<String> = lang.iter().map(|l| if l == "uk" { "uk-UA".to_string() } else { "en-US".to_string() }).collect();
-                        match crate::livetx::GeminiLive::start(ep, langs, t0, on, status) {
-                            Ok(g) => Some(Arc::new(g)),
-                            Err(e) => { self.status(tf("live.failed", &[&e]), Level::Warn); None }
-                        }
-                    }
-                    "whisper" => {
-                        let model = crate::whisper::model_path(&s.trn_whisper_model);
-                        match crate::livetx::WhisperLive::start(model, lang, String::new(), t0, on, status) {
-                            Ok(w) => Some(Arc::new(w)),
-                            Err(e) => { self.status(tf("live.failed", &[&e]), Level::Warn); None }
-                        }
-                    }
-                    _ => None,
-                };
+                let live = self.live_feeder(&s, &s.meet_live, t0, on, status);
                 let has_live = live.is_some();
                 match crate::meeting::Recorder::start(&s, folder, t0, live) {
                     Ok(r) => {
@@ -357,6 +341,136 @@ impl Shared {
             }
         }
         self.repaint_all();
+    }
+
+    /// Живе розпізнавання (Gemini Transcribe Live або локальний Whisper) для наради й субтитрів.
+    fn live_feeder(&self, s: &Settings, engine: &str, t0: Instant, on: crate::livetx::OnEvent, status: crate::livetx::OnStatus)
+                   -> Option<Arc<dyn crate::livetx::Feeder>> {
+        let lang: Option<String> = match s.trn_language.as_str() {
+            "uk" | "en" => Some(s.trn_language.clone()),
+            _ => None,
+        };
+        match engine {
+            "gemini" => {
+                let (s2, secrets) = (s.clone(), self.secrets.clone());
+                let ep: Arc<dyn Fn(&str) -> Result<crate::gemini::Endpoint, String> + Send + Sync> = Arc::new(move |model: &str| {
+                    let mut x = s2.clone();
+                    x.model = model.to_string();
+                    crate::gemini::build_endpoint(&x, &secrets).map_err(|e| e.to_string())
+                });
+                let langs: Vec<String> = lang.iter().map(|l| if l == "uk" { "uk-UA".to_string() } else { "en-US".to_string() }).collect();
+                match crate::livetx::GeminiLive::start(ep, langs, t0, on, status) {
+                    Ok(g) => Some(Arc::new(g)),
+                    Err(e) => { self.status(tf("live.failed", &[&e]), Level::Warn); None }
+                }
+            }
+            "whisper" => {
+                let model = crate::whisper::model_path(&s.trn_whisper_model);
+                match crate::livetx::WhisperLive::start(model, lang, String::new(), t0, on, status) {
+                    Ok(w) => Some(Arc::new(w)),
+                    Err(e) => { self.status(tf("live.failed", &[&e]), Level::Warn); None }
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// «Лише субтитри» (Ctrl+Shift+C): показ і трансляція того, що говорять, без перекладу.
+    /// Текст іде в транскрипт, на накладку й плаваючу панель, у MQTT; у теці лишаються TXT і SRT, звук не пишеться.
+    pub fn toggle_captions(self: &Arc<Self>) {
+        if let Some(r) = self.captions.lock().unwrap().take() {
+            let sh = self.clone();
+            std::thread::Builder::new().name("captions-stop".into()).spawn(move || {
+                let res = r.stop();
+                {
+                    let mut live = sh.live.lock().unwrap();
+                    live.partial = [String::new(), String::new()];
+                    live.ov_partial = [String::new(), String::new()];
+                    live.meeting_live = false;
+                    live.captions = false;
+                }
+                match res {
+                    Ok(folder) => sh.status(tf("cap.saved", &[&folder.display()]), Level::Ok),
+                    Err(e) => sh.status(e, Level::Warn),
+                }
+                sh.repaint_all();
+            }).ok();
+            return;
+        }
+        if self.is_running() || self.meeting.lock().unwrap().is_some() {
+            self.status(t("cap.busy").into(), Level::Warn);
+            return;
+        }
+        let s = self.settings.lock().unwrap().clone();
+        let engine = if s.cap_engine == "whisper" { "whisper" } else { "gemini" };
+        if engine == "gemini" && self.precheck(&s).is_some() {
+            self.status(t("conn.need_key").into(), Level::Error);
+            return;
+        }
+        let folder = crate::meeting::new_folder(&std::path::Path::new(&s.output_dir).join("Captions"));
+        if let Err(e) = std::fs::create_dir_all(&folder) {
+            self.status(tf("meet.failed", &[&e.to_string()]), Level::Error);
+            return;
+        }
+        let t0 = Instant::now();
+        let files = Arc::new(LiveFiles::new(&folder));
+        let mqtt = Arc::new(if s.mqtt_enabled {
+            crate::mqtt::Publisher::start(crate::mqtt::MqttCfg::from_settings(&s, self.secrets.get(crate::mqtt::PASSWORD_SECRET)))
+                .map_err(|e| self.status(tf("st.mqtt_err", &[&e]), Level::Warn)).ok()
+        } else { None });
+        if let Some(m) = mqtt.as_ref() { m.state(true, "captions"); }
+        {
+            let mut live = self.live.lock().unwrap();
+            live.clear_text();
+            live.meeting_view = true;
+            live.meeting_live = true;
+            live.captions = true;
+            live.add_event_line(format!("{} · {}", t("tog.captions"), chrono::Local::now().format("%H:%M")), false);
+        }
+        let weak = Arc::downgrade(self);
+        let files2 = files.clone();
+        let on: crate::livetx::OnEvent = Arc::new(move |ev| {
+            if let Some(m) = mqtt.as_ref() {
+                let lang = crate::gemini::base_lang(&ev.lang);
+                let partial = ev.kind == crate::livetx::Kind::Partial;
+                if !partial || !ev.text.is_empty() {
+                    m.line(true, partial, &lang, if ev.ch == 0 { "others" } else { "me" }, &ev.text, crate::transcript::now_unix());
+                }
+            }
+            if let Some(sh) = weak.upgrade() {
+                let segs = Mutex::new(Vec::new());
+                sh.on_meeting_event(ev, &segs, &files2);
+            }
+        });
+        let weak = Arc::downgrade(self);
+        let status: crate::livetx::OnStatus = Arc::new(move |m, l| {
+            if let Some(sh) = weak.upgrade() { sh.status(m, l); }
+        });
+        let Some(live) = self.live_feeder(&s, engine, t0, on, status) else {
+            let mut l = self.live.lock().unwrap();
+            l.meeting_live = false;
+            l.captions = false;
+            return;
+        };
+        let channels = match s.cap_source.as_str() { "me" => [false, true], "both" => [true, true], _ => [true, false] };
+        match crate::meeting::Recorder::start_with(&s, folder, t0, Some(live), channels, false) {
+            Ok(r) => {
+                self.status(tf("cap.started", &[&if channels[0] { r.others_name.clone() } else { r.mic_name.clone() }]), Level::Ok);
+                *self.captions.lock().unwrap() = Some(r);
+            }
+            Err(e) => {
+                let mut l = self.live.lock().unwrap();
+                l.meeting_live = false;
+                l.captions = false;
+                drop(l);
+                self.status(tf("meet.failed", &[&e]), Level::Error);
+            }
+        }
+        self.repaint_all();
+    }
+
+    pub fn captions_on(&self) -> bool {
+        self.captions.lock().unwrap().is_some()
     }
 
     /// Репліка живого розпізнавання наради: у файли, у підсумковий транскрипт і на екран.
@@ -446,9 +560,37 @@ impl Shared {
         if self.is_running() { self.stop() } else { self.start() }
     }
 
+    /// Перезапуск поточної розмови з новими налаштуваннями (модель, мови).
+    pub fn restart_running(&self) {
+        if !self.is_running() || self.restart_pending.load(Ordering::Relaxed) {
+            return;
+        }
+        self.save_settings();
+        self.ctrl_rev.stop();
+        self.restart_pending.store(true, Ordering::Relaxed);
+        self.ctrl.stop();
+        self.status(t("st.restart_settings").into(), Level::Warn);
+    }
+
     pub fn toggle_direction(&self) {
         if self.settings.lock().unwrap().parallel_reverse {
-            self.status(t("st.both_active").into(), Level::Info);
+            // обидва напрямки: міняємо мови місцями (моя ⇄ співрозмовника) і перезапускаємо обидві сесії
+            let (a, b) = {
+                let mut s = self.settings.lock().unwrap();
+                let s = &mut *s;
+                std::mem::swap(&mut s.source_lang, &mut s.target_lang);
+                (s.source_lang.to_uppercase(), s.target_lang.to_uppercase())
+            };
+            self.save_settings();
+            if self.is_running() {
+                self.ctrl_rev.stop();
+                self.restart_pending.store(true, Ordering::Relaxed);
+                self.ctrl.stop();
+                self.status(tf("st.switching_both", &[&a, &b]), Level::Warn);
+            } else {
+                self.status(tf("st.direction_both", &[&a, &b]), Level::Ok);
+            }
+            self.repaint_all();
             return;
         }
         let e = {
@@ -539,6 +681,11 @@ pub fn spawn_pump(shared: Arc<Shared>, rx: std::sync::mpsc::Receiver<UiEvent>) {
             }
             if restart {
                 std::thread::sleep(std::time::Duration::from_millis(150));
+                // зворотна сесія має встигнути закритись, інакше пара не перезапуститься
+                let t = Instant::now();
+                while shared.ctrl_rev.is_running() && t.elapsed().as_secs() < 10 {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
                 shared.start();
             }
             shared.repaint_all();

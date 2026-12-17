@@ -15,7 +15,8 @@ const GAP: u64 = RATE as u64 / 10;
 
 /// Одна доріжка: WAV і лічильник записаних семплів на спільній шкалі часу.
 struct Track {
-    wav: WavRecorder,
+    /// None: лише живі субтитри, звук не зберігається
+    wav: Option<WavRecorder>,
     written: AtomicU64,
     level: Mutex<f32>,
     t0: Instant,
@@ -27,11 +28,16 @@ struct Track {
 impl Track {
     #[cfg(test)]
     fn new(path: &Path, t0: Instant) -> Result<Arc<Self>, String> {
-        Self::with_live(path, t0, 0, None)
+        Self::with_live(Some(path), t0, 0, None)
     }
 
-    fn with_live(path: &Path, t0: Instant, ch: usize, live: Option<Arc<dyn crate::livetx::Feeder>>) -> Result<Arc<Self>, String> {
-        Ok(Arc::new(Self { wav: WavRecorder::create(path, RATE)?, written: AtomicU64::new(0), level: Mutex::new(-90.0), t0, ch, live }))
+    fn with_live(path: Option<&Path>, t0: Instant, ch: usize, live: Option<Arc<dyn crate::livetx::Feeder>>) -> Result<Arc<Self>, String> {
+        let wav = match path { Some(p) => Some(WavRecorder::create(p, RATE)?), None => None };
+        Ok(Arc::new(Self { wav, written: AtomicU64::new(0), level: Mutex::new(-90.0), t0, ch, live }))
+    }
+
+    fn close(&self) {
+        if let Some(w) = &self.wav { w.close(); }
     }
 
     fn push(&self, c: &AudioChunk) {
@@ -39,11 +45,13 @@ impl Track {
         let end = (c.t.saturating_duration_since(self.t0).as_secs_f64() * RATE as f64) as u64;
         let start = end.saturating_sub(n);
         let w = self.written.load(Ordering::Relaxed);
-        if start > w + GAP {
-            pad(&self.wav, start - w);
-            self.written.store(start, Ordering::Relaxed);
+        if let Some(wav) = &self.wav {
+            if start > w + GAP {
+                pad(wav, start - w);
+                self.written.store(start, Ordering::Relaxed);
+            }
+            wav.write(&c.pcm);
         }
-        self.wav.write(&c.pcm);
         self.written.fetch_add(n, Ordering::Relaxed);
         *self.level.lock().unwrap() = c.level_db;
         if let Some(l) = &self.live {
@@ -100,9 +108,17 @@ pub fn new_folder(root: &Path) -> PathBuf {
 impl Recorder {
     /// `folder` і `t0` задає той, хто запускає й живе розпізнавання, щоб час реплік збігався з записом.
     pub fn start(s: &Settings, folder: PathBuf, t0: Instant, live: Option<Arc<dyn crate::livetx::Feeder>>) -> Result<Self, String> {
+        Self::start_with(s, folder, t0, live, [true, true], true)
+    }
+
+    /// `channels`: які канали йдуть у живе розпізнавання (0 співрозмовники, 1 я);
+    /// `keep_audio = false`: лише субтитри, звук не пишеться на диск.
+    pub fn start_with(s: &Settings, folder: PathBuf, t0: Instant, live: Option<Arc<dyn crate::livetx::Feeder>>,
+                      channels: [bool; 2], keep_audio: bool) -> Result<Self, String> {
         std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
-        let others = Track::with_live(&folder.join("others.wav"), t0, 0, live.clone())?;
-        let me = Track::with_live(&folder.join("me.wav"), t0, 1, live.clone())?;
+        let (po, pm) = (folder.join("others.wav"), folder.join("me.wav"));
+        let others = Track::with_live(keep_audio.then_some(po.as_path()), t0, 0, live.clone().filter(|_| channels[0]))?;
+        let me = Track::with_live(keep_audio.then_some(pm.as_path()), t0, 1, live.clone().filter(|_| channels[1]))?;
         let (src, dev) = (s.meet_source.clone(), s.meet_device.clone());
         let mic = if s.meet_mic == DEV_SAME { s.input_device.clone() } else { s.meet_mic.clone() };
         let (so, sm) = (others.sink(), me.sink());
@@ -133,9 +149,9 @@ impl Recorder {
             Ok(x) => x,
             Err(e) => {
                 let _ = worker.join();
-                others.wav.close();
-                me.wav.close();
-                let _ = std::fs::remove_dir_all(&folder);
+                others.close();
+                me.close();
+                if keep_audio { let _ = std::fs::remove_dir_all(&folder); }
                 return Err(e);
             }
         };
@@ -162,13 +178,17 @@ impl Recorder {
         if let Some(l) = self.live.take() {
             l.finish();
         }
+        let (Some(ow), Some(mw)) = (&self.others.wav, &self.me.wav) else {
+            // лише субтитри: звуку немає, лишаються текстові файли в теці
+            return Ok(self.folder.clone());
+        };
         // вирівнюємо довжини, щоб канали закінчувались разом
         let (a, b) = (self.others.written.load(Ordering::Relaxed), self.me.written.load(Ordering::Relaxed));
         let len = a.max(b);
-        pad(&self.others.wav, len - a);
-        pad(&self.me.wav, len - b);
-        self.others.wav.close();
-        self.me.wav.close();
+        pad(ow, len - a);
+        pad(mw, len - b);
+        ow.close();
+        mw.close();
         let (l, r) = (self.folder.join("others.wav"), self.me_path());
         let out = combine(&l, &r, &self.folder)?;
         let _ = std::fs::remove_file(&l);
@@ -237,7 +257,7 @@ mod tests {
         tr.push(&chunk(16000, t0 + sec * 3)); // пропуск 1..2 с заповнюється тишею
         tr.push(&chunk(16000, t0 + sec * 4)); // без пропуску
         assert_eq!(tr.written.load(Ordering::Relaxed), 64000);
-        tr.wav.close();
+        tr.close();
         let r = hound::WavReader::open(dir.join("a.wav")).unwrap();
         assert_eq!(r.len(), 64000);
         let _ = std::fs::remove_dir_all(dir);

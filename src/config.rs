@@ -134,6 +134,9 @@ pub struct Settings {
     pub meet_live: String,
     /// після зупинки перерозпізнати весь запис (точніше, з розділенням мовців), а не брати живий транскрипт
     pub meet_retranscribe: bool,
+    /// «Лише субтитри»: рушій «gemini» або «whisper»; кого показувати: «others», «me», «both»
+    pub cap_engine: String,
+    pub cap_source: String,
     pub trn_keep_original: bool,
     // переклад відео: пресет і рушії
     /// «local», «economy», «standard», «premium» (останній застосований пресет)
@@ -379,6 +382,8 @@ impl Default for Settings {
             meet_auto: true,
             meet_live: "gemini".into(),
             meet_retranscribe: false,
+            cap_engine: "gemini".into(),
+            cap_source: "others".into(),
             trn_keep_original: true,
             trn_preset: "standard".into(),
             trn_auto_glossary: true,
@@ -618,6 +623,12 @@ impl Settings {
         }
         if !["gemini", "whisper", "off"].contains(&self.meet_live.as_str()) {
             self.meet_live = "gemini".into();
+        }
+        if !["gemini", "whisper"].contains(&self.cap_engine.as_str()) {
+            self.cap_engine = "gemini".into();
+        }
+        if !["others", "me", "both"].contains(&self.cap_source.as_str()) {
+            self.cap_source = "others".into();
         }
         if !["system", "loopback", "device"].contains(&self.meet_source.as_str()) {
             self.meet_source = "loopback".into();

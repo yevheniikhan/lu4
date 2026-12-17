@@ -110,7 +110,7 @@ fn fit(ctx: &egui::Context, items: Vec<(String, bool)>, font: &FontId, colour: C
     Some(best)
 }
 
-fn layout(ctx: &egui::Context, s: &Settings, fonts: &[String], lines: &[Vec<String>; 2], partial: &[String; 2]) -> (Vec<Block>, f32) {
+fn layout(ctx: &egui::Context, s: &Settings, fonts: &[String], lines: &[Vec<String>; 2], partial: &[String; 2], captions: bool) -> (Vec<Block>, f32) {
     let pad = s.overlay_padding.max(0.0);
     let r = s.overlay_outline_px.clamp(0.0, 8.0);
     let width = (s.overlay_width - 2.0 * pad - 2.0 * r - 4.0).max(100.0);
@@ -128,8 +128,11 @@ fn layout(ctx: &egui::Context, s: &Settings, fonts: &[String], lines: &[Vec<Stri
         }
         v
     };
-    let mut order: Vec<(usize, FontId, Color32)> = vec![(1, main_font, fg)];
-    if s.overlay_show_source {
+    let mut order: Vec<(usize, FontId, Color32)> = vec![(1, main_font.clone(), fg)];
+    if captions {
+        // лише субтитри: перекладу немає; співрозмовники основним шрифтом, мої слова (якщо є) другим кольором нижче
+        order = vec![(0, main_font, fg), (1, src_font, sfg)];
+    } else if s.overlay_show_source {
         let b = (0, src_font, sfg);
         if s.overlay_source_pos == "below" { order.push(b) } else { order.insert(0, b) }
     }
@@ -176,7 +179,7 @@ fn overlay_frame(ctx: &egui::Context, shared: &Arc<Shared>, fonts: &[String]) {
         guard_stray_windows(ctx, o, p);
     }
     let s = shared.settings.lock().unwrap().clone();
-    let (lines, partial) = {
+    let (lines, partial, captions) = {
         let mut live = shared.live.lock().unwrap();
         if s.overlay_clear_after_s > 0.0 && live.ov_last_update.elapsed().as_secs_f32() > s.overlay_clear_after_s {
             for i in 0..2 {
@@ -185,15 +188,15 @@ fn overlay_frame(ctx: &egui::Context, shared: &Arc<Shared>, fonts: &[String]) {
             }
         }
         ([live.ov_lines[0].iter().cloned().collect::<Vec<_>>(), live.ov_lines[1].iter().cloned().collect::<Vec<_>>()],
-         live.ov_partial.clone())
+         live.ov_partial.clone(), live.captions)
     };
     // Вікно субтитрів оновлює себе саме (чужі запити на перемальовування можуть створити зайве вікно egui).
-    if shared.live.lock().map(|l| l.running || l.starting).unwrap_or(false) {
+    if shared.live.lock().map(|l| l.running || l.starting || l.meeting_live).unwrap_or(false) {
         ctx.request_repaint_after(Duration::from_millis(80));
     } else {
         ctx.request_repaint_after(Duration::from_millis(500));
     }
-    let (blocks, height) = layout(ctx, &s, fonts, &lines, &partial);
+    let (blocks, height) = layout(ctx, &s, fonts, &lines, &partial, captions);
     let width = s.overlay_width;
     let info = ctx.input(|i| i.viewport().clone());
     let monitor = info.monitor_size.unwrap_or(Vec2::new(1920.0, 1080.0));

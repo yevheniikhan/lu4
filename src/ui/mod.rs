@@ -21,9 +21,29 @@ use widgets::*;
 
 pub(crate) const LANGS: &[&str] = &["uk", "en", "pl", "de", "fr", "es", "it", "pt", "cs", "sk", "ro", "lt", "lv", "et", "hu", "bg",
                          "nl", "sv", "fi", "da", "no", "tr", "ja", "zh", "ko", "ar", "hi", "ka"];
+/// Самоназви мов для списків.
+pub(crate) fn lang_name(code: &str) -> &'static str {
+    match code {
+        "uk" => "Українська", "en" => "English", "pl" => "Polski", "de" => "Deutsch", "fr" => "Français", "es" => "Español",
+        "it" => "Italiano", "pt" => "Português", "cs" => "Čeština", "sk" => "Slovenčina", "ro" => "Română", "lt" => "Lietuvių",
+        "lv" => "Latviešu", "et" => "Eesti", "hu" => "Magyar", "bg" => "Български", "nl" => "Nederlands", "sv" => "Svenska",
+        "fi" => "Suomi", "da" => "Dansk", "no" => "Norsk", "tr" => "Türkçe", "ja" => "日本語", "zh" => "中文", "ko" => "한국어",
+        "ar" => "العربية", "hi" => "हिन्दी", "ka" => "ქართული", _ => "",
+    }
+}
+
+/// Вибір мови: увесь перелік видно (висока прокрутка), підпис «UK · Українська».
+fn lang_combo(ui: &mut egui::Ui, id: &str, value: &mut String) {
+    let shown = format!("{} · {}", value.to_uppercase(), lang_name(value));
+    egui::ComboBox::from_id_salt(id).width(150.0).height(520.0).selected_text(shown).show_ui(ui, |ui| {
+        for l in LANGS {
+            ui.selectable_value(value, l.to_string(), format!("{} · {}", l.to_uppercase(), lang_name(l)));
+        }
+    });
+}
+
 /// Скільки останніх рядків показувати в транскрипті (решта у файлах діалогу).
 const TRANSCRIPT_TAIL: usize = 300;
-const MODELS: &[&str] = &["gemini-4-live-translate", "gemini-3.5-live-translate-preview"];
 
 #[derive(Clone, Copy, PartialEq)]
 enum Page { Connection, Audio, Subtitles, Session, Dialogue, Transcribe, Duplex, Log }
@@ -321,6 +341,10 @@ impl App {
             self.save();
             self.sh.toggle_meeting();
         }
+        if ctx.input(|i| i.modifiers.command && i.modifiers.shift && i.key_pressed(egui::Key::C)) {
+            self.save();
+            self.sh.toggle_captions();
+        }
         if f7 { self.sh.toggle_mic_reply(); }
         if f8 { self.sh.toggle_direction(); }
         if f9 { self.save(); self.sh.toggle_run(); }
@@ -378,10 +402,12 @@ impl App {
                  format!("{} → {}", e.target_lang.to_uppercase(), e.source_lang.to_uppercase()))
             };
             if s.parallel_reverse {
+                // обидва напрямки: кнопка міняє мови місцями (співрозмовник ⇄ я) і перезапускає пару сесій
                 let both = format!("{} ⇄ {}", s.source_lang.to_uppercase(), s.target_lang.to_uppercase());
-                let mut d = "both".to_string();
-                ui.scope(|ui| segmented(ui, p, &mut d, &[("both", both)], Some(&[p.accent])))
-                    .response.on_hover_text(t("aud.parallel"));
+                let tip = format!("{} · F8", tf("dir.both_tip", &[&s.source_lang.to_uppercase(), &s.target_lang.to_uppercase()]));
+                if button(ui, p, Some(Icon::Swap), &both, 1, 110.0, 32.0).on_hover_text(tip).clicked() {
+                    self.sh.toggle_direction();
+                }
             } else {
                 let mut d = s.direction.clone();
                 let r = ui.scope(|ui| segmented(ui, p, &mut d, &[("forward", fwd), ("reverse", rev)], Some(&[p.accent, p.reverse])));
@@ -432,6 +458,12 @@ impl App {
             }
             if meet.is_some() {
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+            }
+            // лише субтитри: розпізнавання без перекладу, показ і трансляція
+            let cap = self.sh.captions_on();
+            if toggle(ui, p, Icon::Subtitles, lbl(t("tog.captions")), cap, &tip(t("tog.captions"), &format!("{} · Ctrl+Shift+C", t("cap.tip")))).clicked() {
+                self.save();
+                self.sh.toggle_captions();
             }
             ui.add_space(12.0);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -811,33 +843,58 @@ impl App {
         }
         if section_header(ui, p, "conn-model", t("conn.model"), true) {
             ui.add_space(6.0);
-            row(ui, p, t("conn.model"), |ui| {
-                egui::ComboBox::from_id_salt("model").width(ui.available_width() - 4.0).selected_text(&s.model).show_ui(ui, |ui| {
-                    let mut list = crate::catalog::ids("live_translate");
-                    for m in MODELS { if !list.iter().any(|x| x == m) { list.push(m.to_string()); } }
-                    for m in list { ui.selectable_value(&mut s.model, m.clone(), m); }
-                });
-            });
-            row(ui, p, "", |ui| ui.add(egui::TextEdit::singleline(&mut s.model).font(mono(12.0)).desired_width(ui.available_width())));
-            row(ui, p, t("conn.api_version"), |ui| {
-                egui::ComboBox::from_id_salt("apiv").width(110.0).selected_text(if s.api_version.is_empty() { "auto" } else { &s.api_version })
-                    .show_ui(ui, |ui| {
-                        for v in ["", "v1beta", "v1alpha", "v1beta1", "v1"] {
-                            ui.selectable_value(&mut s.api_version, v.to_string(), if v.is_empty() { "auto" } else { v });
-                        }
-                    });
-            });
-            for (label, which) in [(t("conn.src_lang"), 0), (t("conn.tgt_lang"), 1)] {
-                row(ui, p, label, |ui| {
-                    let field = if which == 0 { &mut s.source_lang } else { &mut s.target_lang };
-                    egui::ComboBox::from_id_salt(("lang", which)).width(110.0).selected_text(field.to_uppercase()).show_ui(ui, |ui| {
-                        for l in LANGS { ui.selectable_value(field, l.to_string(), l.to_uppercase()); }
-                    });
-                });
+            let before = (s.model.clone(), s.source_lang.clone(), s.target_lang.clone(), s.echo_target);
+            // модель: картки з каталогу (найновіша перша), власна назва в «Додатково»
+            let list = crate::catalog::list("live_translate");
+            let known = list.iter().any(|c| c.id == s.model);
+            for (i, c) in list.iter().enumerate() {
+                let sel = s.model == c.id;
+                let mut badges: Vec<String> = vec![];
+                if i == 0 { badges.push(t("conn.m_latest").into()); }
+                badges.push(t(if c.id.contains("preview") { "conn.m_preview" } else { "conn.m_stable" }).into());
+                if c.new { badges.push(t("cat.new").into()); }
+                if let Some(m) = crate::catalog::per_min(&c.id) { badges.push(tf("vt.per_min", &[&m])); }
+                let r = ui.horizontal(|ui| {
+                    ui.add_space(4.0);
+                    let rr = ui.radio(sel, RichText::new(&c.label).font(semibold(13.0)).color(p.text));
+                    ui.label(RichText::new(&c.id).font(mono(11.5)).color(p.text3));
+                    ui.label(RichText::new(badges.join(" · ")).font(ui_font(11.5)).color(if i == 0 { p.accent } else { p.text2 }));
+                    rr
+                }).inner;
+                if r.clicked() { s.model = c.id.clone(); }
             }
+            if !known {
+                ui.label(RichText::new(tf("conn.m_custom_now", &[&s.model])).font(ui_font(12.0)).color(p.warn));
+            }
+            ui.add_space(8.0);
+            // мови: співрозмовник ⇄ я; мову мовлення модель розпізнає сама
+            row(ui, p, t("conn.langs"), |ui| {
+                lang_combo(ui, "lang-src", &mut s.source_lang);
+                if button(ui, p, Some(Icon::Swap), "", 0, 34.0, 28.0).on_hover_text(t("conn.swap")).clicked() {
+                    std::mem::swap(&mut s.source_lang, &mut s.target_lang);
+                }
+                lang_combo(ui, "lang-tgt", &mut s.target_lang);
+            });
+            hint(ui, p, &tf("conn.langs_hint", &[&s.source_lang.to_uppercase(), &s.target_lang.to_uppercase()]));
             row(ui, p, "", |ui| ui.checkbox(&mut s.echo_target, t("conn.echo")));
             row(ui, p, t("instr.voice"), |ui| ui.add(egui::TextEdit::singleline(&mut s.voice_name).hint_text(t("instr.voice_hint")).desired_width(180.0)));
             hint(ui, p, t("instr.voice_note"));
+            // додатково: власна модель і версія API
+            egui::CollapsingHeader::new(RichText::new(t("conn.advanced")).font(ui_font(12.5)).color(p.text2)).id_salt("conn-adv").show(ui, |ui| {
+                let mut custom = s.model.clone();
+                row(ui, p, t("conn.m_custom"), |ui| {
+                    let r = ui.add(egui::TextEdit::singleline(&mut custom).font(mono(12.0)).desired_width(ui.available_width()));
+                    if r.lost_focus() && !custom.trim().is_empty() { s.model = custom.trim().to_string(); }
+                });
+                row(ui, p, t("conn.api_version"), |ui| {
+                    egui::ComboBox::from_id_salt("apiv").width(110.0).selected_text(if s.api_version.is_empty() { "auto" } else { &s.api_version })
+                        .show_ui(ui, |ui| {
+                            for v in ["", "v1beta", "v1alpha", "v1beta1", "v1"] {
+                                ui.selectable_value(&mut s.api_version, v.to_string(), if v.is_empty() { "auto" } else { v });
+                            }
+                        });
+                });
+            });
             ui.add_space(6.0);
             row(ui, p, "", |ui| {
                 if button(ui, p, Some(Icon::Plug), t("conn.test"), 1, 0.0, 30.0).clicked() {
@@ -846,6 +903,11 @@ impl App {
                     test_connection(&self.sh, s.effective());
                 }
             });
+            // зміна моделі чи мов посеред розмови: сесія перезапускається з новими налаштуваннями
+            if before != (s.model.clone(), s.source_lang.clone(), s.target_lang.clone(), s.echo_target) && self.sh.is_running() {
+                *self.sh.settings.lock().unwrap() = s.clone();
+                self.sh.restart_running();
+            }
             ui.add_space(8.0);
         }
         if section_header(ui, p, "conn-instr", t("instr.title"), true) {

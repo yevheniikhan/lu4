@@ -447,12 +447,17 @@ impl Session {
         let mut warned = false;
         let mut eng_done = false;
 
-        let finish_lines = |this: &Session, ch: Ch, lines: Vec<crate::transcript::FinishedLine>| {
-            let idx = if ch == Ch::Src { 0 } else { 1 };
+        // мову оригіналу визначає модель (вхід розпізнається автоматично): рядок підписується фактичною мовою,
+        // а не мовою з налаштувань; без коду від моделі мову вгадуємо за письмом
+        let mut src_detected: Option<String> = None;
+        let finish_lines = |this: &Session, ch: Ch, lines: Vec<crate::transcript::FinishedLine>, detected: &Option<String>| {
             for l in lines {
                 let (ws, we) = (instant_to_unix(l.start), instant_to_unix(l.end));
-                this.dialogue.lock().unwrap().add(ch == Ch::Src, &langs[idx], &l.text, ws, we, &direction);
-                this.ui(UiEvent::Line { ch, text: l.text, wall: ws, lang: langs[idx].clone() });
+                let lang = if ch == Ch::Src {
+                    gemini::guess_lang(&l.text, &langs[0], &langs[1]).or_else(|| detected.clone()).unwrap_or_else(|| langs[0].clone())
+                } else { langs[1].clone() };
+                this.dialogue.lock().unwrap().add(ch == Ch::Src, &lang, &l.text, ws, we, &direction);
+                this.ui(UiEvent::Line { ch, text: l.text, wall: ws, lang });
             }
         };
 
@@ -472,7 +477,7 @@ impl Session {
                         Some(EngineEvent::Text(ch, text)) => {
                             let i = if ch == Ch::Src { 0 } else { 1 };
                             let lines = asm[i].add(&text);
-                            finish_lines(&self, ch, lines);
+                            finish_lines(&self, ch, lines, &src_detected);
                             let p = asm[i].preview();
                             if p != last_preview[i] { last_preview[i] = p.clone(); self.ui(UiEvent::Partial { ch, text: p }); }
                             self.repaint();
@@ -487,6 +492,7 @@ impl Session {
                                 }
                             }
                         }
+                        Some(EngineEvent::Lang(l)) => src_detected = Some(l),
                         Some(EngineEvent::Status(m, l)) => { self.ui(UiEvent::Status(m, l)); self.repaint(); }
                         Some(EngineEvent::Log(m)) => self.ui(UiEvent::Log(m)),
                         None => {}
@@ -505,7 +511,7 @@ impl Session {
                     n_tick += 1;
                     for (i, ch) in [(0usize, Ch::Src), (1, Ch::Tgt)] {
                         let lines = asm[i].tick();
-                        finish_lines(&self, ch, lines);
+                        finish_lines(&self, ch, lines, &src_detected);
                         let p = asm[i].preview();
                         if p != last_preview[i] { last_preview[i] = p.clone(); self.ui(UiEvent::Partial { ch, text: p }); }
                     }
@@ -578,7 +584,7 @@ impl Session {
         for (i, ch) in [(0usize, Ch::Src), (1, Ch::Tgt)] {
             asm[i].set_volatile("");
             let lines = asm[i].flush();
-            finish_lines(&self, ch, lines);
+            finish_lines(&self, ch, lines, &src_detected);
             self.ui(UiEvent::Partial { ch, text: String::new() });
         }
         drop(extra_inputs);

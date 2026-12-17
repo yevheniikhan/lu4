@@ -5,6 +5,8 @@ use serde_json::{json, Value};
 use std::io::Read;
 use std::path::Path;
 use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 pub const BASE: &str = "https://generativelanguage.googleapis.com";
 pub const TRANSCRIBE_MODEL: &str = "gemini-transcribe-1";
@@ -120,6 +122,8 @@ pub struct Client {
     base: String,
     key: String,
     agent: ureq::Agent,
+    /// скасування роботи: запит перериваємо одразу, не чекаючи відповіді сервера
+    cancel: Arc<AtomicBool>,
 }
 
 /// «1.250s» → 1.25
@@ -169,6 +173,8 @@ pub fn parse_transcription(v: &Value) -> Vec<TPart> {
 pub static TEST_BASE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
 /// Скільки разів продовжувати одну генерацію за токеном (кожен крок до ~64 тис. токенів).
+/// Скільки чекати відповіді на один запит генерації, перш ніж повторити його.
+const STALL: Duration = Duration::from_secs(8 * 60);
 const MAX_HOPS: usize = 24;
 
 /// Токен продовження генерації: у кандидаті (camelCase чи snake_case) або на верхньому рівні.
@@ -204,7 +210,31 @@ impl Client {
     #[cfg(test)]
     pub fn with_base(key: &str, base: &str) -> Self {
         let agent = crate::net::agent_builder().try_proxy_from_env(false).timeout_read(Duration::from_secs(30)).build();
-        Self { base: base.trim_end_matches('/').to_string(), key: key.to_string(), agent }
+        Self { base: base.trim_end_matches('/').to_string(), key: key.to_string(), agent, cancel: Default::default() }
+    }
+
+    /// Прапорець скасування роботи: генерація й очікування між спробами перериваються одразу.
+    pub fn with_cancel(mut self, cancel: Arc<AtomicBool>) -> Self {
+        self.cancel = cancel;
+        self
+    }
+
+    fn cancelled(&self) -> bool {
+        self.cancel.load(Ordering::Relaxed)
+    }
+
+    fn cancel_err() -> ApiError {
+        ApiError { status: 0, message: crate::i18n::t("trn.cancelled").into() }
+    }
+
+    /// Пауза між спробами, яку перериває скасування.
+    fn pause(&self, d: Duration) -> R<()> {
+        let t = std::time::Instant::now();
+        while t.elapsed() < d {
+            if self.cancelled() { return Err(Self::cancel_err()); }
+            std::thread::sleep(Duration::from_millis(100).min(d));
+        }
+        Ok(())
     }
 
     pub fn new(key: &str) -> Self {
@@ -217,7 +247,7 @@ impl Client {
             .timeout_read(Duration::from_secs(60 * 30))
             .timeout_write(Duration::from_secs(60 * 10))
             .build();
-        Self { key: key.trim().to_string(), agent, base: BASE.to_string() }
+        Self { key: key.trim().to_string(), agent, base: BASE.to_string(), cancel: Default::default() }
     }
 
     fn err(r: ureq::Error) -> ApiError {
@@ -237,14 +267,38 @@ impl Client {
         let mut delay = 2;
         let mut last = ApiError::net("no attempt");
         for _ in 0..4 {
-            match self.agent.post(url).set("x-goog-api-key", &self.key).send_json(body.clone()) {
-                Ok(r) => return r.into_json::<Value>().map_err(ApiError::net),
+            if self.cancelled() { return Err(Self::cancel_err()); }
+            // запит іде в окремому потоці: скасування не чекає довгої генерації (відповідь просто відкидається)
+            let (tx, rx) = std::sync::mpsc::channel();
+            let (agent, url2, key, body2) = (self.agent.clone(), url.to_string(), self.key.clone(), body.clone());
+            std::thread::Builder::new().name("genai-req".into()).spawn(move || {
+                let r = agent.post(&url2).set("x-goog-api-key", &key).send_json(body2)
+                    .map_err(Self::err).and_then(|r| r.into_json::<Value>().map_err(ApiError::net));
+                let _ = tx.send(r);
+            }).map_err(ApiError::net)?;
+            let started = std::time::Instant::now();
+            let res = loop {
+                match rx.recv_timeout(Duration::from_millis(200)) {
+                    Ok(r) => break r,
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                        if self.cancelled() { return Err(Self::cancel_err()); }
+                        // модель мовчить надто довго: відповідь відкидаємо, запит повторюється
+                        if started.elapsed() > STALL {
+                            log::warn!("genai: no response in {} s, retrying", STALL.as_secs());
+                            break Err(ApiError::net(format!("no response in {} min", STALL.as_secs() / 60)));
+                        }
+                    }
+                    Err(_) => break Err(ApiError::net("request thread ended")),
+                }
+            };
+            match res {
+                Ok(v) => return Ok(v),
                 Err(e) => {
-                    last = Self::err(e);
+                    last = e;
                     if !last.retryable() {
                         return Err(last);
                     }
-                    std::thread::sleep(Duration::from_secs(delay));
+                    self.pause(Duration::from_secs(delay))?;
                     delay *= 3;
                 }
             }
@@ -465,6 +519,7 @@ impl Client {
             let mut req = body.clone();
             let mut reason = String::new();
             for _hop in 0..MAX_HOPS {
+                if self.cancelled() { return Err(Self::cancel_err()); }
                 let v = self.post_json(url, &req)?;
                 let part = parse_generation(&v);
                 acc.text.push_str(&part.text);
@@ -492,7 +547,7 @@ impl Client {
                 return Err(ApiError::net(format!("empty response ({})", if reason.is_empty() { "empty" } else { &reason })));
             }
             log::warn!("generate: empty response ({reason}), retry {attempt}");
-            std::thread::sleep(Duration::from_secs(3 * attempt));
+            self.pause(Duration::from_secs(3 * attempt))?;
             continue 'outer;
         }
     }

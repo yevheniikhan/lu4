@@ -5,6 +5,31 @@ All notable changes to STRILA are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.8.1-beta] - 2026-12-17
+
+### Added
+- **Captions without translation** (toolbar button, Ctrl+Shift+C, or Transcription page): live recognition of what
+  is said (Gemini Transcribe Live or local Whisper) shown in the transcript, on the subtitle overlay and floating
+  panel and published over MQTT when enabled. Choose the other side, me or both. Audio is not recorded; TXT and SRT
+  are kept in `Captions/`.
+- Translation progress inside the workflow: "parts 3 of 24 · 2:15" updates every second and the step bar moves
+  while the model is thinking.
+- Before a video job starts, STRILA says whether the link is new or an unfinished job will be resumed, with the
+  video title and folder; the Download step shows the title too.
+
+### Changed
+- Connection page, Model section rebuilt: models from the catalogue as cards (latest, stable or preview), no
+  duplicate text field; custom model and API version under Advanced. Languages are "other side ⇄ me" with a swap
+  button and the full list with native names. Changing the model or languages mid-conversation restarts the session.
+- Two-way mode: the EN ⇄ UK button (and F8) now swaps the languages and restarts both sessions instead of doing
+  nothing.
+
+### Fixed
+- Two-way mode labelled Ukrainian speech as EN. The original line is now labelled with the language the model
+  detected (`inputTranscription.languageCode`), falling back to the script.
+- "Cancel" did not stop a video job while a long Gemini request was running. Requests are now interrupted at once;
+  a request that gets no answer for 8 minutes is retried in smaller parts.
+
 ## [0.8.0-beta] - 2026-12-17
 
 ### Added

@@ -23,6 +23,7 @@ impl App {
         }
         self.trn_live(ui, p, running);
         self.trn_meeting(ui, p, &mut s, running);
+        self.trn_captions(ui, p, &mut s);
         ui.add_enabled_ui(!running, |ui| {
             self.trn_source(ui, p, &mut s);
             self.trn_scenario(ui, p, &mut s);
@@ -289,8 +290,15 @@ impl App {
         row(ui, p, "", |ui| ui.checkbox(&mut s.trn_resume, t("vt.resume")));
         if s.trn_resume {
             if let Ok(spec) = self.trn_spec(s) {
-                if let Some(dir) = crate::transcribe::source_key(&spec.source).and_then(|k| unfinished_cached(&spec.out_root, &k)) {
-                    ui.label(RichText::new(tf("vt.resume_found", &[&dir.file_name().unwrap_or_default().to_string_lossy()])).font(ui_font(11.5)).color(p.accent));
+                if let Some(k) = crate::transcribe::source_key(&spec.source) {
+                    match unfinished_cached(&spec.out_root, &k) {
+                        Some((dir, title)) => {
+                            let what = if title.is_empty() { dir.file_name().unwrap_or_default().to_string_lossy().to_string() } else { title };
+                            ui.add(egui::Label::new(RichText::new(tf("vt.resume_found", &[&what])).font(ui_font(11.5)).color(p.accent)).wrap());
+                            hint(ui, p, &tf("vt.resume_folder", &[&dir.display()]));
+                        }
+                        None => hint(ui, p, t("vt.resume_new")),
+                    }
                 }
             }
         }
@@ -368,6 +376,7 @@ impl App {
                 }
                 if button(ui, p, Some(Icon::Stop), t("trn.cancel"), 0, 0.0, 28.0).clicked() {
                     self.trn_job.cancel.store(true, Ordering::Relaxed);
+                    self.trn_job.state.lock().unwrap().stage = t("trn.cancelling").into();
                 }
             });
         }
@@ -596,15 +605,24 @@ impl App {
             y += 16.0;
             let inner = inner - tw - 8.0;
             if st.state == StepState::Running {
-                // сегментований індикатор
-                let n = ((inner - 36.0) / 6.0).floor().max(4.0) as usize;
+                // сегментований індикатор; поруч хід етапу («частин 3 з 24 · 2:15»), якщо він є
+                let note_w = if st.note.is_empty() { 36.0 } else { (inner * 0.5).min(170.0) };
+                let n = ((inner - note_w) / 6.0).floor().max(4.0) as usize;
                 let filled = (st.progress * n as f32).round() as usize;
+                // поки готового немає, біжить «хвиля»: видно, що робота йде
+                let t_now = ui.input(|i| i.time);
+                let wave = ((t_now * 10.0) as usize) % (n + 4);
                 for k in 0..n {
                     let on = k < filled || (k == filled && blink && st.progress < 1.0);
-                    painter.rect_filled(Rect::from_min_size(pos2(x + k as f32 * 6.0, y + 2.0), vec2(4.0, 6.0)), 0.0, if on { col } else { p.divider });
+                    let waving = filled == 0 && k + 4 > wave && k <= wave;
+                    let c = if on { col } else if waving { col.gamma_multiply(0.45) } else { p.divider };
+                    painter.rect_filled(Rect::from_min_size(pos2(x + k as f32 * 6.0, y + 2.0), vec2(4.0, 6.0)), 0.0, c);
                 }
-                if st.progress > 0.0 {
-                    painter.text(pos2(x + n as f32 * 6.0 + 4.0, y + 1.0), egui::Align2::LEFT_TOP, format!("{:.0}%", st.progress * 100.0), pixel(8.0), col);
+                let tx = x + n as f32 * 6.0 + 6.0;
+                if !st.note.is_empty() {
+                    painter.text(pos2(tx, y), egui::Align2::LEFT_TOP, fit(&st.note, mono(10.5), note_w - 6.0), mono(10.5), col);
+                } else if st.progress > 0.0 {
+                    painter.text(pos2(tx - 2.0, y + 1.0), egui::Align2::LEFT_TOP, format!("{:.0}%", st.progress * 100.0), pixel(8.0), col);
                 }
             } else {
                 let note = if st.state == StepState::Skipped { t("wf.skipped").to_string() } else { st.note.clone() };
@@ -905,6 +923,7 @@ impl App {
             if running {
                 if button(ui, p, Some(Icon::Stop), t("trn.cancel"), 0, 0.0, 30.0).clicked() {
                     self.trn_job.cancel.store(true, Ordering::Relaxed);
+                    self.trn_job.state.lock().unwrap().stage = t("trn.cancelling").into();
                 }
             } else if button(ui, p, Some(Icon::Play), t("trn.start"), 1, 0.0, 30.0).clicked() {
                 match self.trn_spec(s) {
@@ -1064,6 +1083,38 @@ impl App {
             hint(ui, p, t("meet.queued"));
         }
         hint(ui, p, t("meet.hint"));
+        ui.add_space(8.0);
+    }
+
+    /// «Лише субтитри»: живе розпізнавання без перекладу; джерела ті самі, що для наради.
+    fn trn_captions(&mut self, ui: &mut egui::Ui, p: &Pal, s: &mut Settings) {
+        if !section_header(ui, p, "trn-cap", t("cap.h"), false) {
+            return;
+        }
+        ui.add_space(6.0);
+        let on = self.sh.captions_on();
+        ui.add_enabled_ui(!on, |ui| {
+            let who = [("others", t("meet.others").to_string()), ("me", t("meet.me").to_string()), ("both", t("cap.both").to_string())];
+            row(ui, p, t("cap.who"), |ui| segmented(ui, p, &mut s.cap_source, &who, None));
+            let eng = [("gemini", t("meet.live_gemini").to_string()), ("whisper", t("whisper.engine").to_string())];
+            row(ui, p, t("meet.live"), |ui| segmented(ui, p, &mut s.cap_engine, &eng, None));
+            if s.cap_engine == "whisper" && crate::whisper::installed().is_empty() {
+                hint(ui, p, t("whisper.none_installed"));
+            }
+        });
+        ui.add_space(4.0);
+        row(ui, p, "", |ui| {
+            if on {
+                if button(ui, p, Some(Icon::Stop), t("cap.stop"), 2, 0.0, 30.0).clicked() {
+                    self.sh.toggle_captions();
+                }
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(300));
+            } else if button(ui, p, Some(Icon::Subtitles), t("cap.start"), 1, 0.0, 30.0).clicked() {
+                *self.sh.settings.lock().unwrap() = s.clone();
+                self.sh.toggle_captions();
+            }
+        });
+        hint(ui, p, t("cap.hint"));
         ui.add_space(8.0);
     }
 
@@ -1330,9 +1381,10 @@ fn per_min_text(now: f64, next: f64, change: &Option<String>) -> String {
 }
 
 /// Пошук незавершеного завдання не частіше ніж раз на 3 с (сторінка малюється багато разів на секунду).
-fn unfinished_cached(root: &std::path::Path, key: &str) -> Option<std::path::PathBuf> {
+fn unfinished_cached(root: &std::path::Path, key: &str) -> Option<(std::path::PathBuf, String)> {
     use std::sync::Mutex;
-    static CACHE: Mutex<Option<(std::time::Instant, String, Option<std::path::PathBuf>)>> = Mutex::new(None);
+    type Hit = Option<(std::path::PathBuf, String)>;
+    static CACHE: Mutex<Option<(std::time::Instant, String, Hit)>> = Mutex::new(None);
     let mut c = CACHE.lock().unwrap();
     let id = format!("{}|{key}", root.display());
     if let Some((t, k, v)) = c.as_ref() {
@@ -1340,7 +1392,7 @@ fn unfinished_cached(root: &std::path::Path, key: &str) -> Option<std::path::Pat
             return v.clone();
         }
     }
-    let v = crate::transcribe::find_unfinished(root, key).map(|(d, _)| d);
+    let v = crate::transcribe::find_unfinished(root, key).map(|(d, m)| (d, if m.title.is_empty() { m.url } else { m.title }));
     *c = Some((std::time::Instant::now(), id, v.clone()));
     v
 }

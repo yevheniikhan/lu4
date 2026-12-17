@@ -362,7 +362,7 @@ impl Default for Job {
 
 struct Ctx<'a> {
     st: &'a Mutex<JobState>,
-    cancel: &'a AtomicBool,
+    cancel: &'a Arc<AtomicBool>,
     resume: &'a AtomicBool,
 }
 
@@ -421,6 +421,12 @@ impl Ctx<'_> {
     }
     fn progress(&self, p: f32) {
         self.st.lock().unwrap().progress = p;
+    }
+    /// Оновити рядок стану без запису в журнал (для щосекундного ходу етапу).
+    fn stage_quiet(&self, s: String, p: f32) {
+        let mut g = self.st.lock().unwrap();
+        g.stage = s;
+        g.progress = p;
     }
     fn note(&self, s: String) {
         log::info!("transcribe: {s}");
@@ -702,7 +708,7 @@ fn run(spec: &JobSpec, key: &str, ctx: &Ctx) -> Result<(), String> {
     for n in &spec.notes {
         ctx.note(n.clone());
     }
-    let client = Client::new(key);
+    let client = Client::new(key).with_cancel(ctx.cancel.clone());
     // назва й тека
     let title = match &spec.source {
         Source::File(p) => p.file_stem().and_then(|s| s.to_str()).unwrap_or("audio").to_string(),
@@ -715,7 +721,8 @@ fn run(spec: &JobSpec, key: &str, ctx: &Ctx) -> Result<(), String> {
     let mut mark = JobMark { source: skey.clone().unwrap_or_default(), ..Default::default() };
     if let (true, None, Some(k)) = (spec.resume, &spec.folder, &skey) {
         if let Some((dir, m)) = find_unfinished(&spec.out_root, k) {
-            ctx.note(tf("wf.resumed", &[&dir.file_name().unwrap_or_default().to_string_lossy()]));
+            let what = if m.title.is_empty() { m.url.clone() } else { m.title.clone() };
+            ctx.note(tf("wf.resumed", &[&dir.file_name().unwrap_or_default().to_string_lossy(), &what]));
             folder = dir;
             mark = m;
         }
@@ -740,7 +747,7 @@ fn run(spec: &JobSpec, key: &str, ctx: &Ctx) -> Result<(), String> {
             Source::Url(_) if mark.media.as_ref().is_some_and(|m| m.is_file()) => {
                 let p = mark.media.clone().unwrap();
                 ctx.step("download", crate::vtx::StepState::Done);
-                ctx.step_note("download", t("wf.reused").into());
+                ctx.step_note("download", if mark.title.is_empty() { t("wf.reused").into() } else { format!("{} · {}", t("wf.reused"), mark.title) });
                 (p, MediaInfo { title: mark.title.clone(), description: mark.description.clone(), uploader: mark.uploader.clone(),
                                 url: mark.url.clone(), duration_s: mark.duration_s })
             }
@@ -754,7 +761,7 @@ fn run(spec: &JobSpec, key: &str, ctx: &Ctx) -> Result<(), String> {
                 })?;
                 ctx.note(tf("trn.downloaded", &[&mi.title, &(std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0) / 1_048_576)]));
                 ctx.step("download", crate::vtx::StepState::Done);
-                ctx.step_note("download", format!("{} MB", std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0) / 1_048_576));
+                ctx.step_note("download", format!("{} MB · {}", std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0) / 1_048_576, mi.title));
                 if spec.dub || spec.keep_audio {
                     mark.media = Some(p.clone());
                     (mark.title, mark.url, mark.uploader, mark.description, mark.duration_s) =
@@ -1013,11 +1020,33 @@ fn run(spec: &JobSpec, key: &str, ctx: &Ctx) -> Result<(), String> {
             }
             ctx.step("translate", crate::vtx::StepState::Running);
             ctx.stage(tf("trn.st_translate", &[&src.to_uppercase(), &tgt.to_uppercase()]), 0.86);
-            let prog = |i: usize, n: usize| {
-                ctx.stage(tf("trn.st_translate_n", &[&src.to_uppercase(), &tgt.to_uppercase(), &i, &n]), 0.86 + 0.04 * i as f32 / n.max(1) as f32);
-                ctx.step_progress("translate", i as f32 / n.max(1) as f32);
+            // хід перекладу: скільки частин готово, скільки минуло; оновлюється щосекунди, навіть поки модель думає
+            let (done_n, total_n, finished) = (std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0), AtomicBool::new(false));
+            let t_start = std::time::Instant::now();
+            let show = |i: usize, n: usize, log: bool| {
+                let el = t_start.elapsed().as_secs();
+                let el = format!("{}:{:02}", el / 60, el % 60);
+                if n == 0 { return; }
+                let line = tf("trn.st_translate_n", &[&src.to_uppercase(), &tgt.to_uppercase(), &i, &n, &el]);
+                let pr = 0.86 + 0.04 * i as f32 / n as f32;
+                if log { ctx.stage(line, pr) } else { ctx.stage_quiet(line, pr) }
+                ctx.step_progress("translate", i as f32 / n as f32);
+                ctx.step_note("translate", tf("wf.parts", &[&i, &n, &el]));
             };
-            let translated = if spec.translate_engine == "local" {
+            let prog = |i: usize, n: usize| {
+                done_n.store(i, Ordering::Relaxed);
+                total_n.store(n, Ordering::Relaxed);
+                show(i, n, true);
+            };
+            let translated = std::thread::scope(|sc| {
+            sc.spawn(|| {
+                while !finished.load(Ordering::Relaxed) {
+                    std::thread::sleep(std::time::Duration::from_millis(1000));
+                    if finished.load(Ordering::Relaxed) || ctx.cancel.load(Ordering::Relaxed) { break; }
+                    show(done_n.load(Ordering::Relaxed), total_n.load(Ordering::Relaxed), false);
+                }
+            });
+            let r = (|| -> Result<_, String> { Ok(if spec.translate_engine == "local" {
                 crate::vtx::translate_local(&spec.local_llm_url, &spec.local_llm_model, &text_for_summary, &src, &tgt, &instruction, &prog, ctx.cancel)
                     .map_err(|e| tf("wf.local_failed", &[&spec.local_llm_url, &e]))?
             } else {
@@ -1035,7 +1064,10 @@ fn run(spec: &JobSpec, key: &str, ctx: &Ctx) -> Result<(), String> {
                     ctx.note(tf("wf.review_partial", &[&r.review_failed]));
                 }
                 r.transcript
-            };
+            }) })();
+            finished.store(true, Ordering::Relaxed);
+            r
+            })?;
             ctx.step("translate", crate::vtx::StepState::Done);
             ctx.files(translated.save(&folder, &format!("_{tgt}")));
             if spec.dub {
@@ -1194,7 +1226,7 @@ mod tests {
                              auto_glossary: true, gloss_pause: true, ..Default::default() };
         let st = Mutex::new(JobState { steps: crate::vtx::plan(&spec), ..Default::default() });
         assert!(st.lock().unwrap().steps.iter().any(|s| s.id == "review"));
-        let (cancel, resume) = (AtomicBool::new(false), AtomicBool::new(false));
+        let (cancel, resume) = (Arc::new(AtomicBool::new(false)), AtomicBool::new(false));
         std::thread::scope(|sc| {
             let ctx = Ctx { st: &st, cancel: &cancel, resume: &resume };
             sc.spawn(|| {
@@ -1330,7 +1362,7 @@ mod tests {
             ..Default::default() };
         let go = |spec: &JobSpec| -> (Result<(), String>, JobState) {
             let st = Mutex::new(JobState { steps: crate::vtx::plan(spec), ..Default::default() });
-            let (c, r) = (AtomicBool::new(false), AtomicBool::new(false));
+            let (c, r) = (Arc::new(AtomicBool::new(false)), AtomicBool::new(false));
             let res = run(spec, "test-key", &Ctx { st: &st, cancel: &c, resume: &r });
             (res, st.into_inner().unwrap())
         };
