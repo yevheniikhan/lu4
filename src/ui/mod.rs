@@ -2,6 +2,7 @@
 pub mod fonts;
 pub mod overlay;
 pub mod state;
+mod duplex_page;
 mod transcribe_page;
 pub mod widgets;
 
@@ -25,14 +26,14 @@ const TRANSCRIPT_TAIL: usize = 300;
 const MODELS: &[&str] = &["gemini-4-live-translate", "gemini-3.5-live-translate-preview"];
 
 #[derive(Clone, Copy, PartialEq)]
-enum Page { Connection, Audio, Subtitles, Session, Dialogue, Transcribe, Log }
+enum Page { Connection, Audio, Subtitles, Session, Dialogue, Transcribe, Duplex, Log }
 
 impl Page {
-    fn all() -> [(Page, Icon, &'static str); 7] {
+    fn all() -> [(Page, Icon, &'static str); 8] {
         [(Page::Connection, Icon::Key, "nav.connection"), (Page::Audio, Icon::Mic, "nav.audio"),
          (Page::Subtitles, Icon::Subtitles, "nav.subtitles"), (Page::Session, Icon::Clock, "nav.sessions"),
          (Page::Dialogue, Icon::Document, "nav.dialogue"), (Page::Transcribe, Icon::Tone, "nav.transcribe"),
-         (Page::Log, Icon::List, "nav.log")]
+         (Page::Duplex, Icon::Duplex, "nav.duplex"), (Page::Log, Icon::List, "nav.log")]
     }
 }
 
@@ -72,6 +73,9 @@ pub struct App {
     local_probe: Arc<std::sync::Mutex<Option<String>>>,
     /// останній стан «ключ лише на сеанс», щоб переносити ключ між пам'яттю й сховищем
     key_session_prev: bool,
+    /// розмова Gemini Live Duplex
+    dx: duplex_page::DxShared,
+    dx_session: Option<crate::duplex::Session>,
 }
 
 /// Піктограма вікна й панелі задач: білий квадрат із чорним знаком «еквалайзер» і тонкою сірою рамкою,
@@ -123,6 +127,7 @@ impl App {
             wh_catalog: Default::default(), dl_cancel: Default::default(), purge_confirm: false, upd: Default::default(),
             gloss_from_text: false, gloss_result: Default::default(), duck_test: Default::default(),
             mqtt_password, key_check: Default::default(), local_probe: Default::default(), key_session_prev: false,
+            dx: Default::default(), dx_session: None,
         };
         app.key_session_prev = app.sh.settings.lock().unwrap().key_session_only;
         if app.sh.settings.lock().unwrap().models_auto_refresh && std::env::var("STRILA_DEMO").is_err() {
@@ -144,7 +149,7 @@ impl App {
         if let Ok(p) = std::env::var("STRILA_PAGE") {
             self.insp = match p.as_str() {
                 "connection" => Some(Page::Connection), "audio" => Some(Page::Audio), "subtitles" => Some(Page::Subtitles),
-                "session" => Some(Page::Session), "dialogue" => Some(Page::Dialogue), "transcribe" => Some(Page::Transcribe),
+                "session" => Some(Page::Session), "dialogue" => Some(Page::Dialogue), "transcribe" => Some(Page::Transcribe), "duplex" => Some(Page::Duplex),
                 "log" => Some(Page::Log), _ => None,
             };
         }
@@ -694,6 +699,7 @@ impl App {
                         Page::Session => self.page_session(ui, p),
                         Page::Dialogue => self.page_dialogue(ui, p),
                         Page::Transcribe => self.page_transcribe(ui, p),
+                        Page::Duplex => self.page_duplex(ui, p),
                         Page::Log => self.page_log(ui, p),
                     }
                 });

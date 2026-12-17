@@ -128,7 +128,7 @@ pub fn validate(c: &Catalog) -> Result<(), String> {
         return Err("size".into());
     }
     for m in &c.models {
-        if !safe_id(&m.id) || !matches!(m.kind.as_str(), "text" | "tts" | "transcribe" | "live_transcribe" | "live_translate") {
+        if !safe_id(&m.id) || !matches!(m.kind.as_str(), "text" | "tts" | "transcribe" | "live_transcribe" | "live_translate" | "live_duplex") {
             return Err(format!("model {}", m.id));
         }
         if m.label.len() > 80 || m.replacement.as_deref().is_some_and(|r| !safe_id(r)) {
@@ -273,6 +273,9 @@ pub fn classify(name: &str, methods: &[String]) -> Option<&'static str> {
     if n.contains("tts") {
         return Some("tts");
     }
+    if n.contains("duplex") {
+        return Some("live_duplex");
+    }
     if n.contains("live") || n.contains("native-audio") {
         return if n.contains("translate") { Some("live_translate") } else { None };
     }
@@ -395,12 +398,14 @@ mod tests {
             {"name": "models/gemini-transcribe-live-2", "supportedGenerationMethods": ["bidiGenerateContent"]},
             {"name": "models/gemini-5-live-translate", "supportedGenerationMethods": ["bidiGenerateContent"]},
             {"name": "models/gemini-embedding-2", "supportedGenerationMethods": ["embedContent"]},
-            {"name": "models/gemini-4-native-audio", "supportedGenerationMethods": ["bidiGenerateContent"]}
+            {"name": "models/gemini-4-native-audio", "supportedGenerationMethods": ["bidiGenerateContent"]},
+            {"name": "models/gemini-live-duplex-2", "supportedGenerationMethods": ["bidiGenerateContent"]}
         ]});
         let f = parse_api(&v);
         let kinds: Vec<(&str, &str)> = f.iter().map(|x| (x.id.as_str(), x.kind.as_str())).collect();
         assert_eq!(kinds, vec![("gemini-5-flash", "text"), ("gemini-4-flash-tts", "tts"), ("gemini-transcribe-2", "transcribe"),
-                               ("gemini-transcribe-live-2", "live_transcribe"), ("gemini-5-live-translate", "live_translate")]);
+                               ("gemini-transcribe-live-2", "live_transcribe"), ("gemini-5-live-translate", "live_translate"),
+                               ("gemini-live-duplex-2", "live_duplex")]);
         assert_eq!(f[0].label, "Gemini 5 Flash");
     }
 

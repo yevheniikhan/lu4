@@ -4,6 +4,7 @@ pub mod catalog;
 pub mod config;
 pub mod controller;
 pub mod dub;
+pub mod duplex;
 pub mod gemini;
 pub mod genai;
 pub mod i18n;

@@ -168,6 +168,23 @@ pub struct Settings {
     pub models_auto_refresh: bool,
     /// продовжувати незавершене завдання з того самого джерела в його теці
     pub trn_resume: bool,
+    // Gemini Live Duplex: повнодуплексна голосова розмова
+    pub dx_model: String,
+    pub dx_voice: String,
+    pub dx_language: String,
+    pub dx_thinking: String,
+    /// low або high
+    pub dx_backchannel: String,
+    pub dx_interruption: String,
+    pub dx_search: bool,
+    /// assistant, interpreter, custom
+    pub dx_role: String,
+    pub dx_instruction: String,
+    /// додавати інструкції й глосарій профілю перекладу
+    pub dx_use_profile: bool,
+    pub dx_input: String,
+    pub dx_output: String,
+    pub dx_volume: f32,
     /// ключ API лише на час роботи програми (не зберігається на диску й у сховищі Windows)
     pub key_session_only: bool,
     // трансляція субтитрів через MQTT
@@ -384,6 +401,19 @@ impl Default for Settings {
             trn_voice_model: "gemini-4-hydrogen".into(),
             models_auto_refresh: true,
             trn_resume: true,
+            dx_model: crate::duplex::DEFAULT_MODEL.into(),
+            dx_voice: crate::duplex::DEFAULT_VOICE.into(),
+            dx_language: "en-US".into(),
+            dx_thinking: "medium".into(),
+            dx_backchannel: "low".into(),
+            dx_interruption: "low".into(),
+            dx_search: false,
+            dx_role: "assistant".into(),
+            dx_instruction: String::new(),
+            dx_use_profile: true,
+            dx_input: String::new(),
+            dx_output: String::new(),
+            dx_volume: 1.0,
             key_session_only: false,
             mqtt_enabled: false,
             mqtt_host: String::new(),

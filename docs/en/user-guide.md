@@ -123,6 +123,13 @@ Open **Connection** on the rail. It opens automatically on first launch.
    the data you send to improve its models.
 3. Paste the key into **API key** and click **Test connection**.
 
+**Conversation with Gemini Live Duplex.** The Conversation tab starts a full-duplex voice conversation with
+`gemini-live-duplex-1`: it listens and talks at once, decides when to reply, gives listening cues and may interrupt.
+Roles: assistant, experimental interpreter for the profile's language pair, or a custom instruction. Settings:
+model, voice (default Fola), speech language, thinking level, backchannel and interruption (LOW/HIGH), Google
+Search, the profile's glossary as context, microphone, audio output (CABLE Input for Zoom or Meet) and volume. The
+model is optimised for English; use headphones.
+
 **Key security.** Below the field STRILA shows where the key lives (a fingerprint such as `AIza…9xQk`):
 
 - in **Windows Credential Manager**, bound to your Windows account (default);

@@ -5,6 +5,19 @@ All notable changes to STRILA are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.8.0-beta] - 2026-12-17
+
+### Added
+- **Conversation** page with Gemini Live Duplex 1 (`gemini-live-duplex-1`), Google's full-duplex voice model that
+  listens and talks at once, gives listening cues and may interrupt. Uses the Live Interactions API (REST create,
+  WebSocket attach, continuous 100 ms audio with silence keepalive, reconnection on `requires_reconnection`).
+  Settings: role (assistant, experimental EN⇄UK interpreter for the profile's language pair, or a custom
+  instruction), additional instruction, the translation profile's instructions and glossary as context, model
+  (from the model catalogue), voice (default Fola), speech language, thinking level, backchannel and interruption
+  (LOW/HIGH), Google Search grounding, microphone, audio output (e.g. VB-Cable for Zoom or Meet) and volume;
+  mute, live transcript, copy. Duplex is optimised for English; other languages are not guaranteed.
+- `live_duplex` model kind in the model catalogue; new Duplex models from the Gemini API list appear automatically.
+
 ## [0.7.1-beta] - 2026-12-17
 
 ### Fixed

@@ -106,7 +106,7 @@ pub fn caps(text: &str, p: &Pal) -> RichText {
 #[allow(dead_code)]
 pub enum Icon {
     Play, Stop, Pause, Swap, Speaker, Mute, Subtitles, Panel, Key, Mic, Clock, Document, List, Folder,
-    Export, Plus, Close, External, Contrast, Grip, Rotate, Refresh, Plug, Tone, ChevronDown, ChevronRight, MicOff,
+    Export, Plus, Close, External, Contrast, Grip, Rotate, Refresh, Plug, Tone, ChevronDown, ChevronRight, MicOff, Duplex,
 }
 
 fn arc(c: Pos2, r: f32, a0: f32, a1: f32, n: usize) -> Vec<Pos2> {
@@ -230,6 +230,11 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, col: Color32)
                 p(x, 8.0 - 4.5 * ((x - 1.5) / 13.0 * std::f32::consts::TAU * 2.0).sin())
             }).collect();
             poly(pts);
+        }
+        Icon::Duplex => {
+            // дві репліки назустріч одна одній
+            poly(vec![p(1.5, 3.0), p(9.5, 3.0), p(9.5, 8.0), p(5.0, 8.0), p(2.5, 10.5), p(2.5, 8.0), p(1.5, 8.0), p(1.5, 3.0)]);
+            poly(vec![p(11.5, 6.0), p(14.5, 6.0), p(14.5, 11.0), p(13.5, 11.0), p(13.5, 13.5), p(11.0, 11.0), p(6.5, 11.0), p(6.5, 10.0)]);
         }
         Icon::ChevronDown => { poly(vec![p(4.0, 6.0), p(8.0, 10.0), p(12.0, 6.0)]); }
         Icon::ChevronRight => { poly(vec![p(6.0, 4.0), p(10.0, 8.0), p(6.0, 12.0)]); }

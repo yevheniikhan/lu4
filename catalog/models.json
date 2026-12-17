@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "updated": "2026-12-15",
+  "updated": "2026-12-17",
   "note": "Каталог моделей STRILA. Програма завантажує цей файл з гілки main і оновлює переліки, ціни й моделі сценаріїв без нової версії. Лише дані: назви моделей, ціни USD за 1 млн токенів, заміни виведених моделей.",
   "models": [
     {"id": "gemini-4-carbon", "kind": "text", "label": "Gemini 4 Carbon", "price": [{"in": 4.0, "out": 20.0}]},
@@ -21,6 +21,7 @@
     {"id": "gemini-transcribe-live-1", "kind": "live_transcribe", "label": "Gemini Transcribe Live 1", "per_min": 0.009},
     {"id": "gemini-3.5-transcribe-live", "kind": "live_transcribe", "label": "Gemini 3.5 Transcribe Live", "per_min": 0.009},
     {"id": "gemini-4-live-translate", "kind": "live_translate", "label": "Gemini 4 Live Translate"},
+    {"id": "gemini-live-duplex-1", "kind": "live_duplex", "label": "Gemini Live Duplex 1"},
     {"id": "gemini-3.5-live-translate-preview", "kind": "live_translate", "label": "Gemini 3.5 Live Translate (preview)"}
   ],
   "presets": {
