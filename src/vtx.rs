@@ -167,10 +167,12 @@ pub struct Step {
     pub state: StepState,
     pub progress: f32,
     pub note: String,
+    /// журнал етапу (правий клік на блоці)
+    pub log: Vec<String>,
 }
 
 fn step(id: &'static str, detail: impl Into<String>) -> Step {
-    Step { id, detail: detail.into(), state: StepState::Pending, progress: 0.0, note: String::new() }
+    Step { id, detail: detail.into(), state: StepState::Pending, progress: 0.0, note: String::new(), log: Vec::new() }
 }
 
 /// Етапи завдання в порядку виконання, з моделями обраного сценарію.

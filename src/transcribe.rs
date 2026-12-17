@@ -250,6 +250,10 @@ pub struct JobSpec {
     pub notes: Vec<String>,
     /// продовжити незавершене завдання з тим самим джерелом у його теці
     pub resume: bool,
+    /// перезапуск з етапу: усе з цього етапу й далі робиться наново (id етапу з `vtx::plan`)
+    pub redo_from: String,
+    /// тека попереднього запуску, у якій перезапускати (також завершене завдання)
+    pub restart_dir: Option<PathBuf>,
 }
 
 impl Default for JobSpec {
@@ -267,6 +271,8 @@ impl Default for JobSpec {
             cost_limit: 0.0, cost_per_min: 0.0, auto_mode: false,
             asr_model: String::new(), proof_model: String::new(), translate_model: String::new(), voice_model: String::new(), notes: vec![],
             resume: false,
+            redo_from: String::new(),
+            restart_dir: None,
         }
     }
 }
@@ -345,6 +351,19 @@ pub struct JobState {
     pub waiting_file: Option<PathBuf>,
     /// орієнтовна вартість завдання, USD
     pub cost_estimate: f64,
+    /// етап, що виконується зараз: туди йдуть записи журналу
+    pub current_step: String,
+}
+
+impl JobState {
+    /// Запис у журнал завдання й у журнал поточного етапу.
+    fn push_log(&mut self, line: String) {
+        let cur = self.current_step.clone();
+        if let Some(s) = self.steps.iter_mut().find(|s| s.id == cur) {
+            s.log.push(line.clone());
+        }
+        self.log.push(line);
+    }
 }
 
 pub struct Job {
@@ -371,11 +390,26 @@ impl Ctx<'_> {
     fn step(&self, id: &str, state: crate::vtx::StepState) {
         use crate::vtx::StepState;
         let mut g = self.st.lock().unwrap();
+        let now = chrono::Local::now().format("%H:%M:%S");
         if let Some(s) = g.steps.iter_mut().find(|s| s.id == id) {
+            if s.state != state {
+                let what = match state {
+                    StepState::Running => "▶ почато",
+                    StepState::Done => "✓ готово",
+                    StepState::Failed => "✗ помилка",
+                    StepState::Waiting => "⏸ чекає на вас",
+                    StepState::Skipped => "– пропущено",
+                    StepState::Pending => "",
+                };
+                if !what.is_empty() { s.log.push(format!("{now} {what}")); }
+            }
             s.state = state;
             if state == StepState::Done {
                 s.progress = 1.0;
             }
+        }
+        if state == StepState::Running {
+            g.current_step = id.to_string();
         }
     }
     fn step_progress(&self, id: &str, p: f32) {
@@ -385,6 +419,10 @@ impl Ctx<'_> {
     }
     fn step_note(&self, id: &str, note: String) {
         if let Some(s) = self.st.lock().unwrap().steps.iter_mut().find(|s| s.id == id) {
+            // щосекундний хід («частин 3 з 24 · 2:15») у журнал не пишемо
+            if s.state != crate::vtx::StepState::Running || s.note.is_empty() {
+                s.log.push(format!("{} {note}", chrono::Local::now().format("%H:%M:%S")));
+            }
             s.note = note;
         }
     }
@@ -415,7 +453,7 @@ impl Ctx<'_> {
     fn stage(&self, s: String, p: f32) {
         log::info!("transcribe: {s}");
         let mut g = self.st.lock().unwrap();
-        g.log.push(format!("{} {s}", chrono::Local::now().format("%H:%M:%S")));
+        g.push_log(format!("{} {s}", chrono::Local::now().format("%H:%M:%S")));
         g.stage = s;
         g.progress = p;
     }
@@ -430,7 +468,7 @@ impl Ctx<'_> {
     }
     fn note(&self, s: String) {
         log::info!("transcribe: {s}");
-        self.st.lock().unwrap().log.push(format!("{} {s}", chrono::Local::now().format("%H:%M:%S")));
+        self.st.lock().unwrap().push_log(format!("{} {s}", chrono::Local::now().format("%H:%M:%S")));
     }
     fn files(&self, f: Vec<PathBuf>) {
         let mut g = self.st.lock().unwrap();
@@ -547,6 +585,7 @@ impl Job {
                 }
                 Err(e) => {
                     log::error!("transcribe: {e}");
+                    g.push_log(format!("{} {e}", chrono::Local::now().format("%H:%M:%S")));
                     let cancelled = e == crate::i18n::t("trn.cancelled");
                     g.error = Some(if resumable && !cancelled && !e.contains(crate::i18n::t("wf.again")) {
                         format!("{e}\n{}", crate::i18n::t("wf.resume_hint"))
@@ -597,6 +636,28 @@ impl JobMark {
     fn save(&self, folder: &Path) {
         let _ = std::fs::write(Self::path(folder), serde_json::to_string_pretty(self).unwrap_or_default());
     }
+}
+
+/// Етапи у порядку виконання: перезапуск з етапу скидає його й усі наступні.
+const STEP_ORDER: [&str; 12] = ["download", "asr", "glossary", "review", "cost", "proofread", "translate", "voices", "tts", "background", "mux", "summary"];
+
+/// Скинути збережені результати етапу `from` і всіх наступних, щоб вони виконались наново.
+fn invalidate_from(folder: &Path, mark: &mut JobMark, from: &str) {
+    let Some(i) = STEP_ORDER.iter().position(|s| *s == from) else { return };
+    let redo = |id: &str| STEP_ORDER.iter().position(|s| *s == id).is_some_and(|k| k >= i);
+    let work = folder.join("_work");
+    if redo("download") {
+        if let Some(m) = mark.media.take() {
+            if m.starts_with(folder) { let _ = std::fs::remove_file(m); }
+        }
+    }
+    if redo("asr") { mark.asr_sig.clear(); }
+    // «review» лишає глосарій з правками, лише проходить перевірку наново
+    if redo("glossary") && from != "review" { mark.glossary = None; }
+    if redo("proofread") { mark.proof_sig.clear(); }
+    if redo("translate") { let _ = std::fs::remove_dir_all(work.join("translate")); }
+    if redo("tts") { let _ = std::fs::remove_dir_all(work.join("tts")); }
+    mark.done = false;
 }
 
 /// Ключ джерела для пошуку незавершеного завдання.
@@ -719,7 +780,12 @@ fn run(spec: &JobSpec, key: &str, ctx: &Ctx) -> Result<(), String> {
     let mut folder = spec.folder.clone().unwrap_or_else(|| spec.out_root.join("Transcripts").join(format!("{stamp}_{}", slug(&title))));
     let skey = source_key(&spec.source);
     let mut mark = JobMark { source: skey.clone().unwrap_or_default(), ..Default::default() };
-    if let (true, None, Some(k)) = (spec.resume, &spec.folder, &skey) {
+    if let Some(dir) = spec.restart_dir.as_ref().filter(|d| d.is_dir()) {
+        // перезапуск у теці попереднього запуску (і завершеного теж)
+        folder = dir.clone();
+        if let Some(m) = JobMark::load(dir) { mark = m; }
+        mark.done = false;
+    } else if let (true, None, Some(k)) = (spec.resume, &spec.folder, &skey) {
         if let Some((dir, m)) = find_unfinished(&spec.out_root, k) {
             let what = if m.title.is_empty() { m.url.clone() } else { m.title.clone() };
             ctx.note(tf("wf.resumed", &[&dir.file_name().unwrap_or_default().to_string_lossy(), &what]));
@@ -728,6 +794,10 @@ fn run(spec: &JobSpec, key: &str, ctx: &Ctx) -> Result<(), String> {
         }
     }
     std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+    if !spec.redo_from.is_empty() {
+        invalidate_from(&folder, &mut mark, &spec.redo_from);
+        ctx.note(tf("wf.redo_from", &[&t(&format!("wf.{}", spec.redo_from))]));
+    }
     if skey.is_some() {
         mark.save(&folder);
     }
@@ -877,10 +947,14 @@ fn run(spec: &JobSpec, key: &str, ctx: &Ctx) -> Result<(), String> {
         }
         let path = folder.join(format!("glossary_{src_lang}-{}.txt", spec.target_lang));
         let prior = mark.glossary.as_ref().filter(|g| **g == path && path.is_file()).is_some();
+        // перезапуск з перевірки: глосарій той самий (з вашими правками), перевірка наново
+        let redo_review = spec.redo_from == "review";
         let built = if prior {
             ctx.note(t("wf.reused_glossary").into());
-            ctx.step("review", crate::vtx::StepState::Done);
-            ctx.step_note("review", t("wf.reused").into());
+            if !redo_review {
+                ctx.step("review", crate::vtx::StepState::Done);
+                ctx.step_note("review", t("wf.reused").into());
+            }
             Ok((std::fs::read_to_string(&path).unwrap_or_default(), 0, (0, 0)))
         } else {
             refine::build_glossary(&client, &spec.gloss_model, &topic, &src_lang, &spec.target_lang, &transcript.plain_text(),
@@ -893,7 +967,7 @@ fn run(spec: &JobSpec, key: &str, ctx: &Ctx) -> Result<(), String> {
                 ctx.files(vec![path.clone()]);
                 ctx.step("glossary", crate::vtx::StepState::Done);
                 ctx.step_note("glossary", tf("wf.terms", &[&n]));
-                if prior {
+                if prior && !redo_review {
                     ctx.step_note("glossary", t("wf.reused").into());
                 } else if spec.auto_mode {
                     // автоматична перевірка глосарія моделлю замість людини
@@ -1184,6 +1258,27 @@ fn run(spec: &JobSpec, key: &str, ctx: &Ctx) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn restart_from_stage_drops_only_later_results() {
+        use super::*;
+        let dir = std::env::temp_dir().join(format!("strila-redo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("_work/translate")).unwrap();
+        std::fs::create_dir_all(dir.join("_work/tts")).unwrap();
+        let base = JobMark { asr_sig: "a".into(), proof_sig: "p".into(), glossary: Some(dir.join("g.txt")), done: true, ..Default::default() };
+        let mut m = base.clone();
+        invalidate_from(&dir, &mut m, "translate");
+        assert_eq!((m.asr_sig.as_str(), m.proof_sig.as_str(), m.glossary.is_some(), m.done), ("a", "p", true, false));
+        assert!(!dir.join("_work/translate").exists() && !dir.join("_work/tts").exists());
+        let mut m = base.clone();
+        invalidate_from(&dir, &mut m, "review");
+        assert_eq!((m.asr_sig.as_str(), m.proof_sig.as_str(), m.glossary.is_some()), ("a", "", true));
+        let mut m = base.clone();
+        invalidate_from(&dir, &mut m, "asr");
+        assert_eq!((m.asr_sig.as_str(), m.proof_sig.as_str(), m.glossary.is_some()), ("", "", false));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     use super::*;
     use crate::genai::Word;
 

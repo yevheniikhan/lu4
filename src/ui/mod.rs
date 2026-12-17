@@ -91,6 +91,10 @@ pub struct App {
     key_check: Arc<std::sync::Mutex<Option<String>>>,
     /// перелік моделей і голосів локальних серверів
     local_probe: Arc<std::sync::Mutex<Option<String>>>,
+    /// перезапуск з етапу, щойно поточне завдання зупиниться
+    trn_pending_restart: Option<String>,
+    /// відкрите вікно журналу етапу
+    trn_log_step: Option<String>,
     /// останній стан «ключ лише на сеанс», щоб переносити ключ між пам'яттю й сховищем
     key_session_prev: bool,
     /// розмова Gemini Live Duplex
@@ -146,7 +150,7 @@ impl App {
             trn_job: Default::default(), tool_msg: Default::default(), tool_busy: Default::default(), tool_versions: None,
             wh_catalog: Default::default(), dl_cancel: Default::default(), purge_confirm: false, upd: Default::default(),
             gloss_from_text: false, gloss_result: Default::default(), duck_test: Default::default(),
-            mqtt_password, key_check: Default::default(), local_probe: Default::default(), key_session_prev: false,
+            mqtt_password, key_check: Default::default(), local_probe: Default::default(), key_session_prev: false, trn_pending_restart: None, trn_log_step: None,
             dx: Default::default(), dx_session: None,
         };
         app.key_session_prev = app.sh.settings.lock().unwrap().key_session_only;

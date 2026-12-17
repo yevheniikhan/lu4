@@ -284,7 +284,7 @@ impl App {
         if let Ok(spec) = self.trn_spec(&preview) {
             ui.add_space(2.0);
             let label = match crate::vtx::current(s) { Some(id) => t(&format!("vt.p_{id}")).to_string(), None => t("vt.custom").to_string() };
-            self.trn_workflow(ui, p, &crate::vtx::plan(&spec), &format!("{} · {}", t("wf.planned"), label));
+            self.trn_workflow(ui, p, &crate::vtx::plan(&spec), &format!("{} · {}", t("wf.planned"), label), false);
             ui.add_space(4.0);
         }
         row(ui, p, "", |ui| ui.checkbox(&mut s.trn_resume, t("vt.resume")));
@@ -352,6 +352,13 @@ impl App {
 
     /// Хід поточного чи останнього завдання вгорі сторінки: етапи, пауза, скасування.
     fn trn_live(&mut self, ui: &mut egui::Ui, p: &Pal, running: bool) {
+        // завдання зупинилось: виконуємо відкладений перезапуск з етапу
+        if !running {
+            if let Some(id) = self.trn_pending_restart.take() {
+                self.trn_restart_from(id, false);
+                return;
+            }
+        }
         let st = self.trn_job.state.lock().unwrap().clone();
         if st.steps.is_empty() || !(running || st.progress > 0.0 || st.error.is_some()) {
             return;
@@ -383,18 +390,88 @@ impl App {
         if let Some(e) = &st.error {
             ui.add(egui::Label::new(RichText::new(e).font(ui_font(12.0)).color(p.err)).wrap());
         }
-        self.trn_workflow(ui, p, &st.steps, t("wf.h_live"));
+        if let Some(act) = self.trn_workflow(ui, p, &st.steps, t("wf.h_live"), true) {
+            match act {
+                WfAction::Restart(id) => self.trn_restart_from(id, running),
+                WfAction::Log(id) => self.trn_log_step = Some(id),
+            }
+        }
+        if let Some(id) = &self.trn_pending_restart {
+            hint(ui, p, &tf("wf.restart_pending", &[&t(&format!("wf.{id}"))]));
+        }
+        self.trn_step_log_window(ui.ctx(), p, &st);
         ui.add_space(8.0);
+    }
+
+    /// Перезапуск з етапу: цей і наступні етапи наново, попередні беруться з готового в тій самій теці.
+    /// Якщо завдання ще йде, його зупиняємо й перезапускаємо, щойно зупиниться.
+    fn trn_restart_from(&mut self, id: String, running: bool) {
+        if running {
+            self.trn_job.cancel.store(true, Ordering::Relaxed);
+            self.trn_job.state.lock().unwrap().stage = t("trn.cancelling").into();
+            self.trn_pending_restart = Some(id);
+            return;
+        }
+        let s = self.sh.settings.lock().unwrap().clone();
+        let folder = self.trn_job.state.lock().unwrap().folder.clone();
+        match self.trn_spec(&s) {
+            Ok(mut spec) => {
+                spec.resume = true;
+                spec.redo_from = id;
+                spec.restart_dir = folder;
+                let key = self.sh.secrets.get(crate::secrets::GEMINI_KEY);
+                self.trn_job.start(spec, key);
+            }
+            Err(e) => self.trn_job.state.lock().unwrap().error = Some(e),
+        }
+    }
+
+    /// Вікно з журналом одного етапу (правий клік на блоці).
+    fn trn_step_log_window(&mut self, ctx: &egui::Context, p: &Pal, st: &crate::transcribe::JobState) {
+        let Some(id) = self.trn_log_step.clone() else { return };
+        let lines: Vec<String> = st.steps.iter().find(|s| s.id == id).map(|s| s.log.clone()).unwrap_or_default();
+        let mut open = true;
+        egui::Window::new(tf("wf.log_title", &[&t(&format!("wf.{id}"))]))
+            .id(egui::Id::new("wf-step-log"))
+            .open(&mut open)
+            .default_size([560.0, 340.0])
+            .resizable(true)
+            .collapsible(false)
+            .show(ctx, |ui| {
+                if lines.is_empty() {
+                    hint(ui, p, t("wf.log_empty"));
+                } else {
+                    egui::ScrollArea::vertical().stick_to_bottom(true).max_height(300.0).show(ui, |ui| {
+                        for l in &lines {
+                            ui.add(egui::Label::new(RichText::new(l).font(mono(11.5)).color(p.text2)).wrap());
+                        }
+                    });
+                }
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if button(ui, p, Some(Icon::Document), t("wf.log_copy"), 0, 0.0, 28.0).clicked() {
+                        ui.ctx().copy_text(lines.join("\n"));
+                    }
+                    if button(ui, p, Some(Icon::Refresh), t("wf.restart_here"), 1, 0.0, 28.0).clicked() {
+                        let running = self.trn_job.state.lock().unwrap().running;
+                        self.trn_restart_from(id.clone(), running);
+                    }
+                });
+            });
+        if !open {
+            self.trn_log_step = None;
+        }
     }
 
     /// Етапи завдання блок-схемою в ретро-піксельному стилі: блоки зі статусом, моделлю й прогресом,
     /// стрілки між ними; активний етап має «біжучу» рамку, а по стрілці до нього рухаються пакети даних.
-    fn trn_workflow(&self, ui: &mut egui::Ui, p: &Pal, steps: &[crate::vtx::Step], title: &str) {
+    fn trn_workflow(&self, ui: &mut egui::Ui, p: &Pal, steps: &[crate::vtx::Step], title: &str, interactive: bool) -> Option<WfAction> {
         use crate::vtx::StepState;
         use egui::{pos2, vec2, Color32, Rect, Stroke};
         if steps.is_empty() {
-            return;
+            return None;
         }
+        let mut action = None;
         // панель-«табло»: темніший фон, сітка точок, рядки розгортки, заголовок і лічильник етапів
         let (pad, head) = (12.0_f32, 26.0_f32);
         let outer_w = ui.available_width().floor();
@@ -630,9 +707,35 @@ impl App {
                     painter.text(pos2(x, y), egui::Align2::LEFT_TOP, fit(&note, mono(10.5), inner), mono(10.5), if st.state == StepState::Done { p.text2 } else { p.text3 });
                 }
             }
-            let resp = ui.interact(r, ui.id().with(("wf-step", i)), egui::Sense::hover());
-            resp.on_hover_text(format!("{}\n{}{}", t(&format!("wf.{}", st.id)), st.detail, if st.note.is_empty() { String::new() } else { format!("\n{}", st.note) }));
+            let sense = if interactive { egui::Sense::click() } else { egui::Sense::hover() };
+            let resp = ui.interact(r, ui.id().with(("wf-step", i)), sense);
+            let tip = format!("{}\n{}{}{}", t(&format!("wf.{}", st.id)), st.detail,
+                              if st.note.is_empty() { String::new() } else { format!("\n{}", st.note) },
+                              if interactive { format!("\n\n{}", t("wf.click_tip")) } else { String::new() });
+            let resp = if interactive { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
+            let resp = resp.on_hover_text(tip);
+            if interactive {
+                // правий клік: журнал етапу; лівий: меню дій
+                if resp.secondary_clicked() {
+                    action = Some(WfAction::Log(st.id.to_string()));
+                }
+                let pid = ui.id().with(("wf-menu", i));
+                if resp.clicked() {
+                    ui.memory_mut(|m| m.toggle_popup(pid));
+                }
+                #[allow(deprecated)]
+                egui::popup_below_widget(ui, pid, &resp, egui::PopupCloseBehavior::CloseOnClick, |ui| {
+                    ui.set_min_width(260.0);
+                    if ui.button(t("wf.restart_here")).on_hover_text(t("wf.restart_here_tip")).clicked() {
+                        action = Some(WfAction::Restart(st.id.to_string()));
+                    }
+                    if ui.button(t("wf.show_log")).clicked() {
+                        action = Some(WfAction::Log(st.id.to_string()));
+                    }
+                });
+            }
         }
+        action
     }
 
     fn trn_glossary(&mut self, ui: &mut egui::Ui, p: &Pal, s: &mut Settings) {
@@ -914,6 +1017,8 @@ impl App {
             voice_model: resolve(&s.trn_voice_model),
             notes: notes.into_inner(),
             resume: s.trn_resume,
+            redo_from: String::new(),
+            restart_dir: None,
         })
     }
 
@@ -924,14 +1029,28 @@ impl App {
                 if button(ui, p, Some(Icon::Stop), t("trn.cancel"), 0, 0.0, 30.0).clicked() {
                     self.trn_job.cancel.store(true, Ordering::Relaxed);
                     self.trn_job.state.lock().unwrap().stage = t("trn.cancelling").into();
+                    self.trn_pending_restart = None;
                 }
-            } else if button(ui, p, Some(Icon::Play), t("trn.start"), 1, 0.0, 30.0).clicked() {
-                match self.trn_spec(s) {
-                    Ok(spec) => {
-                        let key = self.sh.secrets.get(crate::secrets::GEMINI_KEY);
-                        self.trn_job.start(spec, key);
+            } else {
+                if button(ui, p, Some(Icon::Play), t("trn.start"), 1, 0.0, 30.0).clicked() {
+                    match self.trn_spec(s) {
+                        Ok(spec) => {
+                            let key = self.sh.secrets.get(crate::secrets::GEMINI_KEY);
+                            self.trn_job.start(spec, key);
+                        }
+                        Err(e) => self.trn_job.state.lock().unwrap().error = Some(e),
                     }
-                    Err(e) => self.trn_job.state.lock().unwrap().error = Some(e),
+                }
+                // з нуля: нова тека, нічого не береться з попереднього запуску
+                if button(ui, p, Some(Icon::Refresh), t("wf.fresh"), 0, 0.0, 30.0).on_hover_text(t("wf.fresh_tip")).clicked() {
+                    match self.trn_spec(s) {
+                        Ok(mut spec) => {
+                            spec.resume = false;
+                            let key = self.sh.secrets.get(crate::secrets::GEMINI_KEY);
+                            self.trn_job.start(spec, key);
+                        }
+                        Err(e) => self.trn_job.state.lock().unwrap().error = Some(e),
+                    }
                 }
             }
         });
@@ -1381,6 +1500,12 @@ fn per_min_text(now: f64, next: f64, change: &Option<String>) -> String {
 }
 
 /// Пошук незавершеного завдання не частіше ніж раз на 3 с (сторінка малюється багато разів на секунду).
+/// Дія з блоку етапу.
+enum WfAction {
+    Restart(String),
+    Log(String),
+}
+
 fn unfinished_cached(root: &std::path::Path, key: &str) -> Option<(std::path::PathBuf, String)> {
     use std::sync::Mutex;
     type Hit = Option<(std::path::PathBuf, String)>;

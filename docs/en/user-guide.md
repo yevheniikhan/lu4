@@ -68,6 +68,16 @@ See [docs/building.md](../building.md). In short: `git clone`, then `build.bat`.
 STRILA migrates settings from the earlier **Uluelu** and **LiveTranslatorUA** (Python) versions automatically,
 together with keys stored in Windows Credential Manager.
 
+### Mac (Apple Silicon, beta)
+
+1. Download `strila-<version>-macos-arm64.zip` from the release page and unzip it.
+2. Drag `STRILA.app` into Applications.
+3. The app is not signed with an Apple certificate, so on first launch right-click STRILA → Open → Open. If macOS still refuses: System Settings → Privacy & Security → Open Anyway.
+4. Allow microphone access when macOS asks.
+5. Video from YouTube and recordings need ffmpeg: `brew install ffmpeg`. STRILA downloads yt-dlp itself.
+
+Differences from Windows: a Mac cannot capture "PC sound" without extra software. To translate Zoom or browser audio, install the free virtual device [BlackHole](https://github.com/ExistentialAudio/BlackHole) and choose it as the source; it also works as the virtual microphone for reverse translation. Background separation (HT-Demucs) is not in the Mac build yet.
+
 ## 3. The main window
 
 ![Main window (Ukrainian interface)](../images/main-dark-uk.png)

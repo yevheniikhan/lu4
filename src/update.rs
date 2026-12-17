@@ -49,14 +49,17 @@ struct GhAsset {
     browser_download_url: String,
 }
 
-/// Найновіший випуск із встановлювачем для Windows (бета-випуски теж враховуються).
+/// Файл випуску для цієї системи: встановлювач для Windows, архів з STRILA.app для Mac.
+const ASSET_SUFFIX: &str = if cfg!(target_os = "macos") { "-macos-arm64.zip" } else { "-windows-x64-setup.exe" };
+
+/// Найновіший випуск із файлом для цієї системи (бета-випуски теж враховуються).
 pub fn parse_releases(json: &str) -> Result<Option<Release>, String> {
     let list: Vec<GhRelease> = serde_json::from_str(json).map_err(|e| e.to_string())?;
     let best = list
         .into_iter()
         .filter(|r| !r.draft)
         .filter_map(|r| {
-            let setup = r.assets.iter().find(|a| a.name.ends_with("-windows-x64-setup.exe"))?;
+            let setup = r.assets.iter().find(|a| a.name.ends_with(ASSET_SUFFIX))?;
             let sha = r.assets.iter().find(|a| a.name == format!("{}.sha256", setup.name))?;
             Some(Release {
                 version: r.tag_name.trim_start_matches('v').to_string(),
@@ -123,6 +126,10 @@ pub fn download(r: &Release, progress: &dyn Fn(u64, u64), cancel: &AtomicBool) -
 
 /// Запускає встановлювач (він закриє STRILA, замінить файли й запустить нову версію).
 pub fn run_installer(path: &std::path::Path) -> Result<(), String> {
+    if cfg!(target_os = "macos") {
+        // Mac: відкриваємо архів (Finder розпакує STRILA.app), далі перетягнути в «Програми»
+        return open::that(path).map_err(|e| e.to_string());
+    }
     if !cfg!(windows) {
         return Err("Windows only".into());
     }

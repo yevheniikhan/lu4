@@ -117,10 +117,74 @@ jobs:
             dist/*.sha256
           if-no-files-found: error
 
+  macos:
+    name: macOS arm64 (test + build)
+    runs-on: macos-latest
+    env:
+      # Apple Silicon: x86-специфічні прапорці whisper.cpp вимкнено
+      GGML_AVX: "OFF"
+      GGML_AVX2: "OFF"
+      GGML_FMA: "OFF"
+      GGML_F16C: "OFF"
+      MACOSX_DEPLOYMENT_TARGET: "12.0"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Version
+        id: ver
+        run: |
+          v=$(sed -n 's/^version *= *"\(.*\)"/\1/p' Cargo.toml | head -1)
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "STRILA $v"
+
+      - name: Test
+        run: cargo test --release --locked
+
+      - name: Build
+        run: cargo build --release --locked
+
+      - name: Package STRILA.app
+        run: |
+          v="${{ steps.ver.outputs.version }}"
+          name="strila-$v-macos-arm64"
+          app="dist/$name/STRILA.app"
+          mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+          cp target/release/strila "$app/Contents/MacOS/strila"
+          sed "s/__VERSION__/$v/g" installer/macos/Info.plist > "$app/Contents/Info.plist"
+          # піктограма з strila.ico (якщо sips її прочитає)
+          if sips -s format png assets/strila.ico --out icon.png >/dev/null 2>&1; then
+            mkdir -p strila.iconset
+            for s in 16 32 128 256 512; do
+              sips -z $s $s icon.png --out strila.iconset/icon_${s}x${s}.png >/dev/null
+              sips -z $((s*2)) $((s*2)) icon.png --out strila.iconset/icon_${s}x${s}@2x.png >/dev/null
+            done
+            iconutil -c icns strila.iconset -o "$app/Contents/Resources/strila.icns" || echo "no icon"
+          fi
+          # підпис ad hoc: без нього Apple Silicon не запускає програму, а дозвіл на мікрофон не зберігається
+          codesign --force --deep --sign - "$app"
+          codesign --verify --verbose "$app"
+          cp README.md LICENSE CHANGELOG.md "dist/$name/"
+          cp -R docs profiles "dist/$name/"
+          (cd dist && ditto -c -k --keepParent "$name" "$name.zip")
+          (cd dist && shasum -a 256 "$name.zip" > "$name.zip.sha256")
+          ls -la dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: strila-macos-arm64
+          path: |
+            dist/*.zip
+            dist/*.sha256
+          if-no-files-found: error
+
   release:
     name: GitHub release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: windows
+    needs: [windows, macos]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -129,8 +193,9 @@ jobs:
 
       - uses: actions/download-artifact@v4
         with:
-          name: strila-windows-x64
+          pattern: strila-*
           path: dist
+          merge-multiple: true
 
       - name: Release notes from CHANGELOG
         run: |

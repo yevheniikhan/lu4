@@ -5,6 +5,18 @@ All notable changes to STRILA are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.8.2-beta] - 2026-12-17
+
+### Added
+- **macOS build (Apple Silicon, beta)**: `strila-<version>-macos-arm64.zip` with `STRILA.app` (ad hoc signed, microphone
+  permission prompt). PC sound on a Mac goes through a virtual device such as BlackHole; ffmpeg comes from Homebrew,
+  which STRILA now finds even when started from Finder. The in-app updater offers the Mac archive on a Mac.
+- Video jobs: click a stage in the workflow to restart from it (this and later stages run again, earlier results are
+  reused from the same folder; a running job is stopped and restarted). Restarting from Glossary review keeps your
+  edited glossary and only repeats the review.
+- Right-click a stage to see its own log: start, finish, notes and errors with times; copy it or restart from there.
+- "Start from scratch" button: a new folder and every stage again, nothing reused.
+
 ## [0.8.1-beta] - 2026-12-17
 
 ### Added

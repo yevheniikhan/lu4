@@ -38,6 +38,13 @@ pub fn find(tool: Tool) -> Option<PathBuf> {
     if local.is_file() {
         return Some(local);
     }
+    // програма, запущена з Finder, не бачить PATH оболонки: теки Homebrew перевіряємо окремо
+    if cfg!(target_os = "macos") {
+        for d in ["/opt/homebrew/bin", "/usr/local/bin"] {
+            let p = std::path::Path::new(d).join(tool.exe());
+            if p.is_file() { return Some(p); }
+        }
+    }
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path).map(|d| d.join(tool.exe())).find(|p| p.is_file())
 }
@@ -139,7 +146,7 @@ pub fn install_ytdlp(progress: &dyn Fn(u64, u64)) -> Result<PathBuf, String> {
 /// На інших системах ffmpeg ставиться пакетним менеджером.
 pub fn install_ffmpeg(progress: &dyn Fn(u64, u64)) -> Result<PathBuf, String> {
     if !cfg!(windows) {
-        return Err("install ffmpeg with your package manager (e.g. apt install ffmpeg)".into());
+        return Err(if cfg!(target_os = "macos") { "install ffmpeg with Homebrew: brew install ffmpeg" } else { "install ffmpeg with your package manager (e.g. apt install ffmpeg)" }.into());
     }
     let bytes = get_bytes(&format!("{FFMPEG_BASE}/{FFMPEG_WIN_ZIP}"), progress)?;
     verify(&bytes, &format!("{FFMPEG_BASE}/checksums.sha256"), FFMPEG_WIN_ZIP)?;

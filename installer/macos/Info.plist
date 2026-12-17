@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key><string>STRILA</string>
+  <key>CFBundleDisplayName</key><string>STRILA</string>
+  <key>CFBundleIdentifier</key><string>io.github.yevheniikhan.strila</string>
+  <key>CFBundleExecutable</key><string>strila</string>
+  <key>CFBundleIconFile</key><string>strila</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>__VERSION__</string>
+  <key>CFBundleVersion</key><string>__VERSION__</string>
+  <key>LSMinimumSystemVersion</key><string>12.0</string>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>NSMicrophoneUsageDescription</key><string>STRILA translates and transcribes speech from your microphone.</string>
+  <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
+</dict>
+</plist>
