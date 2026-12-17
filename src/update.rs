@@ -197,7 +197,9 @@ mod tests {
           {"tag_name":"v0.4.1-beta","html_url":"u4","draft":false,"assets":[
             {"name":"strila-0.4.1-beta-windows-x64.zip","browser_download_url":"e"}]}
         ]"#;
-        let r = parse_releases(json).unwrap().unwrap();
+        // назви файлів для системи, на якій іде тест (на Mac шукається архів з STRILA.app)
+        let json = json.replace("-windows-x64-setup.exe", ASSET_SUFFIX);
+        let r = parse_releases(&json).unwrap().unwrap();
         assert_eq!((r.version.as_str(), r.setup_url.as_str(), r.sha_url.as_str()), ("0.5.1-beta", "c", "d"));
     }
 }
