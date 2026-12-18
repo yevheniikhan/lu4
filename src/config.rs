@@ -150,6 +150,10 @@ pub struct Settings {
     pub spk_voice: String,
     pub spk_style: String,
     pub spk_volume: f32,
+    /// плаваючий віджет «Написати й озвучити» (завжди поверх)
+    pub spk_floating: bool,
+    pub spk_float_x: f32,
+    pub spk_float_y: f32,
     pub spk_quick: Vec<String>,
     pub trn_keep_original: bool,
     // переклад відео: пресет і рушії
@@ -329,6 +333,8 @@ pub struct Settings {
     pub rev_search: bool,
     pub rev_delay_s: f32,
     pub rev_hints: String,
+    /// свої терміни й автоглосарій як словник розпізнавання (customVocabulary)
+    pub cap_vocab: bool,
     pub overlay_partial_dim: bool,
     pub overlay_show_source: bool,
     pub overlay_source_pos: String,
@@ -428,6 +434,7 @@ impl Default for Settings {
             rev_search: true,
             rev_delay_s: 6.0,
             rev_hints: String::new(),
+            cap_vocab: true,
             spk_vmic: true,
             spk_headphones: false,
             spk_translate: false,
@@ -435,6 +442,9 @@ impl Default for Settings {
             spk_voice: "Kore".into(),
             spk_style: String::new(),
             spk_volume: 1.0,
+            spk_floating: false,
+            spk_float_x: -1.0,
+            spk_float_y: -1.0,
             spk_quick: vec!["Дякую, я вас чую.".into(), "Хвилинку, будь ласка.".into(), "Чи можете повторити?".into()],
             trn_keep_original: true,
             trn_preset: "standard".into(),

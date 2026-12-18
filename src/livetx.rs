@@ -60,6 +60,9 @@ static VOCAB: std::sync::Mutex<(u64, Vec<String>)> = std::sync::Mutex::new((0, V
 /// Найкраще працює до 100 термінів (документація Gemini Live Transcription), більше не передаємо.
 pub const VOCAB_MAX: usize = 100;
 
+/// Найменший проміжок між перепідключеннями через новий словник.
+const VOCAB_GAP: Duration = Duration::from_secs(45);
+
 /// Розбити текст термінів (коми, крапки з комою, рядки) на перелік без повторів.
 pub fn split_terms(text: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
@@ -328,9 +331,12 @@ async fn channel_loop(ch: usize, endpoint: Arc<dyn Fn(&str) -> Result<Endpoint, 
         let mut ending = false;
         let mut end_deadline: Option<Instant> = None;
         let mut tick = tokio::time::interval(Duration::from_millis(250));
+        // перехід на новий словник: кінець потоку звуку, дочекатися останньої фрази, тоді перепідключитися;
+        // звук тим часом чекає в черзі каналу й піде в нову сесію
+        let mut vocab_drain: Option<Instant> = None;
         loop {
             tokio::select! {
-                a = rx.recv(), if !ending => {
+                a = rx.recv(), if !ending && vocab_drain.is_none() => {
                     match a {
                         Some(pcm) => {
                             let m = json!({"realtimeInput": {"audio": {"data": b64.encode(&pcm), "mimeType": "audio/pcm;rate=16000"}}}).to_string();
@@ -355,6 +361,7 @@ async fn channel_loop(ch: usize, endpoint: Arc<dyn Fn(&str) -> Result<Endpoint, 
                         let s = *utt_start.get_or_insert_with(|| (now(t0) - 1.0).max(0.0));
                         on(Event { ch, kind: Kind::Partial, text: t.trim().to_string(), start: s, end: now(t0), lang: String::new() });
                     }
+                    let got_final = p.finalized.is_some();
                     if let Some(t) = p.finalized {
                         let s = utt_start.take().unwrap_or_else(|| (now(t0) - 2.0).max(0.0));
                         if !t.trim().is_empty() {
@@ -363,6 +370,10 @@ async fn channel_loop(ch: usize, endpoint: Arc<dyn Fn(&str) -> Result<Endpoint, 
                         } else {
                             on(Event { ch, kind: Kind::Partial, text: String::new(), start: s, end: now(t0), lang: String::new() });
                         }
+                    }
+                    if got_final && vocab_drain.is_some() && utt_start.is_none() {
+                        let _ = sink.send(Message::Close(None)).await;
+                        continue 'outer;
                     }
                     if let Some(e) = p.error {
                         log::warn!("live[{ch}]: {e}");
@@ -389,15 +400,19 @@ async fn channel_loop(ch: usize, endpoint: Arc<dyn Fn(&str) -> Result<Endpoint, 
                         let _ = sink.send(Message::Close(None)).await;
                         break 'outer;
                     }
-                    // новий словник: перепідключитися в паузі між фразами (звук тим часом чекає в черзі)
-                    if vocab_ok && !ending && utt_start.is_none() && opened_at.elapsed() > Duration::from_secs(5)
+                    if vocab_drain.is_some_and(|d| d.elapsed() > Duration::from_secs(3)) {
+                        let _ = sink.send(Message::Close(None)).await;
+                        continue 'outer;
+                    }
+                    // новий словник: не частіше ніж раз на VOCAB_GAP, у паузі між фразами
+                    if vocab_ok && !ending && vocab_drain.is_none() && utt_start.is_none() && opened_at.elapsed() > VOCAB_GAP
                         && vocabulary().0 != vocab_ver {
                         if ch == 0 {
                             status(crate::i18n::tf("live.vocab_new", &[&vocabulary().1.len().to_string()]), gemini::Level::Ok);
                         }
                         handle = None;
-                        let _ = sink.send(Message::Close(None)).await;
-                        continue 'outer;
+                        let _ = sink.send(Message::Text(json!({"realtimeInput": {"audioStreamEnd": true}}).to_string())).await;
+                        vocab_drain = Some(Instant::now());
                     }
                     if !ending && opened_at.elapsed() > CONN_MAX && handle.is_some() {
                         let _ = sink.send(Message::Close(None)).await;

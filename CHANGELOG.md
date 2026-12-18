@@ -5,6 +5,29 @@ All notable changes to STRILA are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.8.6-beta] - 2026-12-18
+
+### Added
+- **Floating "Type to speak" widget** (checkbox on the page or Ctrl+Shift+Y): a small window on top of all others that
+  works with the main window minimised. Type and press Enter to speak into the virtual microphone, Ctrl+Enter to
+  listen only; buttons for the microphone and headphones, Stop, repeat the last phrase, and your quick phrases
+  (right-click a phrase to listen to it first).
+- **What is being spoken, shown live**: a waveform of the current block whose spoken part lights up, the text
+  highlighted as it is read out, a mark showing whether it goes to the microphone or only to you, and how many blocks
+  are waiting. Shown in the widget and on the page.
+- **Listen first**: the Listen button plays the text in your headphones only, nothing goes to the microphone. Phrases
+  that were spoken can be played again into the microphone or only for you without new synthesis.
+- Subtitles: a switch to turn the recognition vocabulary off, to compare recognition with and without it.
+
+### Fixed
+- Reviewed captions came in bursts with long gaps: each batch waited for the previous one, Google Search slowed every
+  batch, and the auto glossary held up the display. Batches are now reviewed in parallel and shown in order, without
+  search (search now runs only for the auto glossary, in the background); a batch not reviewed within 9 s is shown as
+  recognised.
+- Editing your terms restarted the reviewer and dropped the lines it was holding; the terms now update in place.
+- Switching to a new recognition vocabulary could drop the start of a phrase. The session now ends the audio stream,
+  waits for the last phrase and only then reconnects, at most once every 45 s.
+
 ## [0.8.5-beta] - 2026-12-18
 
 ### Added

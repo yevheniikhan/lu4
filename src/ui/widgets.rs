@@ -107,7 +107,7 @@ pub fn caps(text: &str, p: &Pal) -> RichText {
 pub enum Icon {
     Play, Stop, Pause, Swap, Speaker, Mute, Subtitles, Panel, Key, Mic, Clock, Document, List, Folder,
     Export, Plus, Close, External, Contrast, Grip, Rotate, Refresh, Plug, Tone, ChevronDown, ChevronRight, MicOff, Duplex,
-    Keyboard,
+    Keyboard, Headphones,
 }
 
 fn arc(c: Pos2, r: f32, a0: f32, a1: f32, n: usize) -> Vec<Pos2> {
@@ -244,6 +244,12 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, col: Color32)
                 for x in xs { painter.rect_filled(Rect::from_center_size(p(x, y), Vec2::splat(1.3 * s)), 0.0, col); }
             }
             line(p(5.0, 10.6), p(11.0, 10.6));
+        }
+        Icon::Headphones => {
+            // дуга оголів'я й дві чашки
+            poly(arc(p(8.0, 9.0), 5.5 * s, std::f32::consts::PI, 2.0 * std::f32::consts::PI, 14));
+            painter.rect_filled(Rect::from_min_max(p(1.8, 8.6), p(4.6, 13.6)), 1.0 * s, col);
+            painter.rect_filled(Rect::from_min_max(p(11.4, 8.6), p(14.2, 13.6)), 1.0 * s, col);
         }
         Icon::ChevronDown => { poly(vec![p(4.0, 6.0), p(8.0, 10.0), p(12.0, 6.0)]); }
         Icon::ChevronRight => { poly(vec![p(6.0, 4.0), p(10.0, 8.0), p(6.0, 12.0)]); }

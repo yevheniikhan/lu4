@@ -31,6 +31,45 @@ pub struct Block {
     /// що прозвучало (переклад або той самий текст)
     pub spoken: String,
     pub state: State,
+    /// коли почне звучати (за чергою відтворення) і скільки триває, с
+    pub play_at: Option<Instant>,
+    pub dur_s: f32,
+    /// обвідна гучності для візуалізації (0..1, по 40 мс)
+    pub env: Arc<Vec<f32>>,
+    /// синтезований звук (для повтору); тримаємо лише для останніх блоків
+    pub pcm: Option<Arc<Vec<i16>>>,
+    /// лише прослуховування в навушниках, без віртуального мікрофона
+    pub listen_only: bool,
+}
+
+impl Block {
+    fn new(id: u64, text: String, listen_only: bool) -> Self {
+        Self { id, text, spoken: String::new(), state: State::Queued, play_at: None, dur_s: 0.0, env: Arc::new(vec![]),
+               pcm: None, listen_only }
+    }
+
+    /// Частка, що вже прозвучала (0..1), якщо блок звучить саме зараз.
+    pub fn progress(&self, now: Instant) -> Option<f32> {
+        let at = self.play_at?;
+        if now < at || self.dur_s <= 0.0 { return None; }
+        let k = now.duration_since(at).as_secs_f32() / self.dur_s;
+        (k < 1.0).then_some(k)
+    }
+}
+
+/// Скільки останніх блоків тримають звук для повтору.
+const KEEP_PCM: usize = 30;
+
+/// Обвідна гучності: RMS по 40 мс, нормована до найгучнішого вікна.
+pub fn envelope(pcm: &[i16], rate: u32) -> Vec<f32> {
+    let win = (rate as usize / 25).max(1);
+    let mut v: Vec<f32> = pcm.chunks(win).map(|c| {
+        let e = c.iter().map(|&x| (x as f32 / 32768.0).powi(2)).sum::<f32>() / c.len() as f32;
+        e.sqrt()
+    }).collect();
+    let max = v.iter().cloned().fold(0.0f32, f32::max);
+    if max > 0.0 { for x in v.iter_mut() { *x = (*x / max).sqrt(); } }
+    v
 }
 
 /// Налаштування одного озвучення (знімок у мить натискання).
@@ -46,10 +85,14 @@ pub struct Opts {
     /// пристрої відтворення (віртуальний мікрофон, навушники)
     pub devices: Vec<String>,
     pub volume: f32,
+    /// лише прослухати в навушниках
+    pub listen_only: bool,
 }
 
 enum Cmd {
     Say(u64, String, Opts),
+    /// повтор уже синтезованого звуку
+    Play(u64, Arc<Vec<i16>>, Opts),
     Stop,
 }
 
@@ -115,7 +158,7 @@ impl Speaker {
         let tx = self.sender();
         for p in &parts {
             let id = self.next.fetch_add(1, Ordering::Relaxed);
-            self.blocks.lock().unwrap().push(Block { id, text: p.clone(), spoken: String::new(), state: State::Queued });
+            self.blocks.lock().unwrap().push(Block::new(id, p.clone(), o.listen_only));
             let _ = tx.send(Cmd::Say(id, p.clone(), o.clone()));
         }
         // історія не росте безмежно
@@ -123,6 +166,37 @@ impl Speaker {
         let n = b.len();
         if n > 200 { b.drain(..n - 200); }
         parts.len()
+    }
+
+    /// Повторити блок, що вже прозвучав (звук не синтезується вдруге).
+    pub fn replay(&self, src: u64, o: Opts) -> bool {
+        let Some((text, spoken, pcm, env)) = self.blocks.lock().unwrap().iter().find(|b| b.id == src)
+            .and_then(|b| Some((b.text.clone(), b.spoken.clone(), b.pcm.clone()?, b.env.clone()))) else { return false };
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        let mut b = Block::new(id, text, o.listen_only);
+        b.spoken = spoken;
+        b.env = env;
+        b.pcm = Some(pcm.clone());
+        self.blocks.lock().unwrap().push(b);
+        let _ = self.sender().send(Cmd::Play(id, pcm, o));
+        true
+    }
+
+    /// Блок, що звучить зараз, і яка його частка вже прозвучала.
+    pub fn now_playing(&self) -> Option<(Block, f32)> {
+        let now = Instant::now();
+        self.blocks.lock().unwrap().iter().filter(|b| b.state == State::Playing)
+            .find_map(|b| b.progress(now).map(|k| (b.clone(), k)))
+    }
+
+    /// Скільки блоків ще чекають (переклад, синтез, черга відтворення).
+    pub fn waiting(&self) -> usize {
+        let now = Instant::now();
+        self.blocks.lock().unwrap().iter().filter(|b| match b.state {
+            State::Queued | State::Translating | State::Synth => true,
+            State::Playing => b.play_at.is_some_and(|t| t > now),
+            _ => false,
+        }).count()
     }
 
     /// Зупинити звучання й скасувати чергу.
@@ -225,40 +299,60 @@ fn worker(rx: mpsc::Receiver<Cmd>, blocks: Arc<Mutex<Vec<Block>>>, busy: Arc<Ato
                 };
                 set(&blocks, &notify, id, |b| { b.spoken = spoken.clone(); b.state = State::Synth; });
                 let pcm = match client.tts(&o.tts_model, &spoken, &o.voice, &o.style) {
-                    Ok(p) => p,
+                    Ok(p) => Arc::new(p),
                     Err(e) => { set(&blocks, &notify, id, |b| b.state = State::Failed(e.to_string())); busy.store(false, Ordering::Relaxed); continue; }
                 };
                 crate::costs::add(crate::costs::tts(&o.tts_model, spoken.chars().count(), pcm.len() as f64 / 24000.0));
-                if cancelled(&blocks, id) { busy.store(false, Ordering::Relaxed); continue; }
-                if devs != o.devices {
-                    players.clear();
-                    streams.clear();
-                    devs = o.devices.clone();
-                    for d in &devs {
-                        match audio::start_player(d, o.volume, 600.0, "speak") {
-                            Ok((s, p)) => { streams.push(s); players.push(p); }
-                            Err(e) => log::warn!("speak: {d}: {e}"),
-                        }
-                    }
+                let env = Arc::new(envelope(&pcm, 24000));
+                set(&blocks, &notify, id, |b| { b.env = env; b.pcm = Some(pcm.clone()); });
+                // звук тримаємо лише для останніх блоків
+                {
+                    let mut bl = blocks.lock().unwrap();
+                    let with: Vec<usize> = bl.iter().enumerate().filter(|(_, b)| b.pcm.is_some()).map(|(i, _)| i).collect();
+                    if with.len() > KEEP_PCM { for &i in &with[..with.len() - KEEP_PCM] { bl[i].pcm = None; } }
                 }
-                if players.is_empty() {
-                    set(&blocks, &notify, id, |b| b.state = State::Failed("no output device".into()));
-                    busy.store(false, Ordering::Relaxed);
-                    continue;
-                }
-                let bytes: Vec<u8> = pcm.iter().flat_map(|s| s.to_le_bytes()).collect();
-                for p in &players {
-                    p.set_volume(o.volume);
-                    p.feed_pcm16(&bytes, 24000);
-                }
-                let dur = Duration::from_secs_f64(pcm.len() as f64 / 24000.0);
-                play_end = play_end.max(Instant::now()) + dur;
-                playing.push((id, play_end));
-                set(&blocks, &notify, id, |b| b.state = State::Playing);
+                play(id, &pcm, &o, &blocks, &notify, &mut devs, &mut streams, &mut players, &mut play_end, &mut playing);
                 busy.store(false, Ordering::Relaxed);
+            }
+            Ok(Cmd::Play(id, pcm, o)) => {
+                if cancelled(&blocks, id) { continue; }
+                play(id, &pcm, &o, &blocks, &notify, &mut devs, &mut streams, &mut players, &mut play_end, &mut playing);
             }
         }
     }
+}
+
+/// Відтворення блоку на вибраних пристроях; блок звучатиме після тих, що вже в черзі.
+#[allow(clippy::too_many_arguments)]
+fn play(id: u64, pcm: &[i16], o: &Opts, blocks: &Mutex<Vec<Block>>, notify: &Mutex<Option<Box<dyn Fn() + Send>>>,
+        devs: &mut Vec<String>, streams: &mut Vec<audio::AudioStream>, players: &mut Vec<Player>, play_end: &mut Instant,
+        playing: &mut Vec<(u64, Instant)>) {
+    if cancelled(blocks, id) { return; }
+    if *devs != o.devices {
+        players.clear();
+        streams.clear();
+        *devs = o.devices.clone();
+        for d in devs.iter() {
+            match audio::start_player(d, o.volume, 600.0, "speak") {
+                Ok((s, p)) => { streams.push(s); players.push(p); }
+                Err(e) => log::warn!("speak: {d}: {e}"),
+            }
+        }
+    }
+    if players.is_empty() {
+        set(blocks, notify, id, |b| b.state = State::Failed("no output device".into()));
+        return;
+    }
+    let bytes: Vec<u8> = pcm.iter().flat_map(|s| s.to_le_bytes()).collect();
+    for p in players.iter() {
+        p.set_volume(o.volume);
+        p.feed_pcm16(&bytes, 24000);
+    }
+    let dur = Duration::from_secs_f64(pcm.len() as f64 / 24000.0);
+    let start = (*play_end).max(Instant::now());
+    *play_end = start + dur;
+    playing.push((id, *play_end));
+    set(blocks, notify, id, |b| { b.state = State::Playing; b.play_at = Some(start); b.dur_s = dur.as_secs_f32(); });
 }
 
 #[cfg(test)]
@@ -274,5 +368,20 @@ mod tests {
         assert!(b.iter().all(|x| x.chars().count() <= BLOCK_CHARS + 40), "{b:?}");
         assert_eq!(b.join(" ").split_whitespace().count(), long.split_whitespace().count());
         assert!(split_blocks("   \n\n ").is_empty());
+    }
+
+    #[test]
+    fn envelope_is_normalised_and_progress_runs() {
+        let pcm: Vec<i16> = (0..24000).map(|i| if i < 12000 { 1000 } else { 8000 }).collect();
+        let e = envelope(&pcm, 24000);
+        assert_eq!(e.len(), 25);
+        assert!((e.iter().cloned().fold(0.0f32, f32::max) - 1.0).abs() < 1e-6);
+        assert!(e[0] < e[24]);
+        let mut b = Block::new(1, "a".into(), false);
+        let t = Instant::now();
+        b.play_at = Some(t);
+        b.dur_s = 2.0;
+        assert!(b.progress(t + Duration::from_secs(1)).is_some_and(|k| (k - 0.5).abs() < 0.01));
+        assert!(b.progress(t + Duration::from_secs(3)).is_none());
     }
 }

@@ -4,6 +4,7 @@ pub mod overlay;
 pub mod state;
 mod duplex_page;
 mod speak_page;
+mod speak_widget;
 mod transcribe_page;
 pub mod widgets;
 
@@ -285,6 +286,21 @@ impl App {
         l.running = true;
         l.levels = (-17.0, -9.0);
         l.status = (tf("st.connected", &[&3, &"gemini-4-live-translate, compression"]), Level::Ok);
+        if std::env::var("STRILA_DEMO_SPEAK").is_ok() {
+            // знімок віджета «Озвучити»: блок, що звучить, з обвідною
+            let pcm: Vec<i16> = (0..24000 * 6).map(|i| {
+                let t = i as f32 / 24000.0;
+                ((t * 9.0).sin().abs() * 9000.0 * (t * 220.0 * 6.28).sin()) as i16
+            }).collect();
+            let env = std::sync::Arc::new(crate::speak::envelope(&pcm, 24000));
+            let text = "Перепрошую, у мене зараз проблеми з мікрофоном, тому відповідаю текстом.".to_string();
+            self.sh.speaker.blocks.lock().unwrap().push(crate::speak::Block {
+                id: 9001, text: text.clone(), spoken: text, state: crate::speak::State::Playing,
+                play_at: Some(std::time::Instant::now() + std::time::Duration::from_secs(10)), dur_s: 30.0, env,
+                pcm: None, listen_only: false });
+            let mut g = self.sh.settings.lock().unwrap();
+            g.spk_floating = true;
+        }
     }
 
     fn refresh_devices(&mut self) {
@@ -371,6 +387,11 @@ impl App {
         // Ctrl+Shift+T: «Написати й озвучити»
         if ctx.input(|i| i.modifiers.command && i.modifiers.shift && i.key_pressed(egui::Key::T)) {
             self.insp = Some(Page::Speak);
+        }
+        // Ctrl+Shift+Y: плаваючий віджет «Озвучити»
+        if ctx.input(|i| i.modifiers.command && i.modifiers.shift && i.key_pressed(egui::Key::Y)) {
+            let mut g = self.sh.settings.lock().unwrap();
+            g.spk_floating = !g.spk_floating;
         }
         if ctx.input(|i| i.modifiers.command && i.modifiers.shift && i.key_pressed(egui::Key::C)) {
             self.save();
@@ -1268,6 +1289,7 @@ impl App {
                 hint(ui, p, t("sm.timing_hint"));
             }
             row(ui, p, t("sm.hints"), |ui| ui.add(egui::TextEdit::multiline(&mut s.rev_hints).hint_text(t("sm.hints_ph")).desired_rows(3).desired_width(ui.available_width())));
+            row(ui, p, "", |ui| ui.checkbox(&mut s.cap_vocab, t("sm.vocab")));
             hint(ui, p, t("sm.hints_hint"));
             if s.overlay_mode == "reviewed" {
                 row(ui, p, t("sm.model"), |ui| transcribe_page::model_combo(ui, p, "rev-model", &mut s.rev_model, "text"));
@@ -1756,12 +1778,12 @@ fn gcloud_login(sh: &Arc<Shared>, project: &str) {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        let (dark, overlay_on, panel_on, lang) = {
+        let (dark, overlay_on, panel_on, speak_on, lang) = {
             let s = self.sh.settings.lock().unwrap();
-            (s.dark_theme, s.overlay_enabled, s.floating_enabled, s.ui_lang.clone())
+            (s.dark_theme, s.overlay_enabled, s.floating_enabled, s.spk_floating, s.ui_lang.clone())
         };
         set_lang(i18n::lang_from_code(&lang));
-        overlay::guard_stray_windows(ctx, overlay_on, panel_on);
+        overlay::guard_stray_windows(ctx, overlay_on, panel_on, speak_on);
         let p = Pal::new(dark);
         self.apply_theme(ctx, &p);
         self.hotkeys(ctx);
@@ -1791,6 +1813,9 @@ impl eframe::App for App {
         }
         if panel_on {
             overlay::show_panel(ctx, self.sh.clone());
+        }
+        if speak_on {
+            speak_widget::show_speak_widget(ctx, self.sh.clone());
         }
         if self.sh.is_running() {
             ctx.request_repaint_after(Duration::from_millis(250));

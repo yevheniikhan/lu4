@@ -15,6 +15,7 @@ use crate::schedule::{self, Due};
 
 pub const OVERLAY_ID: &str = "strila-subtitles";
 pub const PANEL_ID: &str = "strila-panel";
+pub const SPEAK_ID: &str = "strila-speak";
 
 #[derive(Clone)]
 pub struct Line {
@@ -155,6 +156,8 @@ pub struct Shared {
     pub captions: Mutex<Option<crate::meeting::Recorder>>,
     /// параметри поточного рецензента (щоб перезапускати лише при зміні)
     review_sig: Mutex<String>,
+    /// свої терміни для рецензента (оновлюються без перезапуску)
+    pub review_hints: Arc<Mutex<String>>,
     /// початок поточних субтитрів і лічильник витрат на ту мить
     pub cap_started: Mutex<Option<(Instant, f64)>>,
     /// «Написати й озвучити»
@@ -190,6 +193,7 @@ impl Shared {
             meeting_busy: Default::default(),
             captions: Mutex::new(None),
             review_sig: Mutex::new(String::new()),
+            review_hints: Arc::new(Mutex::new(String::new())),
             cap_started: Mutex::new(None),
             speaker: Default::default(),
             dialogue: Arc::new(Mutex::new(DialogueStore::new(root))),
@@ -541,7 +545,7 @@ impl Shared {
         let want = s.overlay_mode == "reviewed";
         let key = if want { self.secrets.get(crate::secrets::GEMINI_KEY) } else { String::new() };
         let sig = if want && !key.is_empty() {
-            format!("{}|{}|{}|{}|{}|{}", s.rev_model, s.rev_search, s.rev_delay_s, s.rev_hints, s.mqtt_enabled || s.mqtt2_enabled, key.len())
+            format!("{}|{}|{}|{}|{}", s.rev_model, s.rev_search, s.rev_delay_s, s.mqtt_enabled || s.mqtt2_enabled, key.len())
         } else { String::new() };
         let changed = *self.review_sig.lock().unwrap() != sig;
         let reviewer = if changed && !sig.is_empty() {
@@ -561,7 +565,7 @@ impl Shared {
                     sh.repaint_all();
                 }
             });
-            let o = crate::review::Opts { key, model: s.rev_model.clone(), search: s.rev_search, hints: s.rev_hints.clone(), delay_s: s.rev_delay_s };
+            let o = crate::review::Opts { key, model: s.rev_model.clone(), search: s.rev_search, delay_s: s.rev_delay_s };
             let weak = Arc::downgrade(self);
             let on_gl: crate::review::OnGlossary = Arc::new(move |g| {
                 if let Some(sh) = weak.upgrade() {
@@ -570,12 +574,16 @@ impl Shared {
                     live.auto_glossary = g;
                 }
             });
-            Some(Arc::new(crate::review::Reviewer::start(o, out, Some(on_gl))))
+            Some(Arc::new(crate::review::Reviewer::start(o, self.review_hints.clone(), out, Some(on_gl))))
         } else { None };
         let mut live = self.live.lock().unwrap();
         // свої терміни й автоглосарій зміщують розпізнавання: словник Gemini Live і підказка Whisper
-        let mut terms = crate::livetx::split_terms(&s.rev_hints);
-        for t in crate::livetx::split_terms(&live.auto_glossary) {
+        {
+            let mut h = self.review_hints.lock().unwrap();
+            if *h != s.rev_hints { *h = s.rev_hints.clone(); }
+        }
+        let mut terms = if s.cap_vocab { crate::livetx::split_terms(&s.rev_hints) } else { vec![] };
+        for t in crate::livetx::split_terms(&live.auto_glossary).into_iter().filter(|_| s.cap_vocab) {
             if !terms.iter().any(|x| x.eq_ignore_ascii_case(&t)) { terms.push(t); }
         }
         if crate::livetx::set_vocabulary(terms.clone()) {

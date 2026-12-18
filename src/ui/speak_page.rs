@@ -2,7 +2,6 @@
 
 use super::widgets::*;
 use super::App;
-use crate::config::{Settings, DEV_DEFAULT, DEV_NONE, DEV_SAME};
 use crate::i18n::{t, tf};
 use crate::speak::State;
 use eframe::egui::{self, RichText};
@@ -16,6 +15,13 @@ impl App {
         }
         hint(ui, p, t("spk.intro"));
         ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut s.spk_floating, t("spk.float_toggle")).on_hover_text("Ctrl+Shift+Y");
+        });
+        ui.add_space(4.0);
+        // що звучить зараз
+        super::speak_widget::speak_viz(ui, p, &self.sh, 76.0);
+        ui.add_space(6.0);
 
         // ---------- текст
         let id = egui::Id::new("spk-text");
@@ -25,9 +31,13 @@ impl App {
         let send_keys = r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter) && i.modifiers.command);
         ui.add_space(4.0);
         let mut say: Option<String> = None;
+        let mut listen: Option<String> = None;
         ui.horizontal(|ui| {
             if button(ui, p, Some(Icon::Speaker), t("spk.say"), 1, 0.0, 32.0).on_hover_text("Ctrl+Enter").clicked() || send_keys {
                 say = Some(text.trim().to_string());
+            }
+            if button(ui, p, Some(Icon::Headphones), t("spk.listen"), 0, 0.0, 32.0).on_hover_text(t("spk.listen_tip")).clicked() {
+                listen = Some(text.trim().to_string());
             }
             if button(ui, p, Some(Icon::Stop), t("spk.stop"), 0, 0.0, 32.0).clicked() {
                 self.sh.speaker.stop();
@@ -45,6 +55,7 @@ impl App {
             for (i, q) in s.spk_quick.iter().enumerate() {
                 let r = ui.button(q).on_hover_text(t("spk.quick_tip"));
                 if r.clicked() { say = Some(q.clone()); }
+                if r.middle_clicked() { listen = Some(q.clone()); }
                 if r.secondary_clicked() { remove = Some(i); }
             }
             if let Some(i) = remove { s.spk_quick.remove(i); }
@@ -54,14 +65,11 @@ impl App {
         });
 
         if let Some(txt) = say.filter(|x| !x.is_empty()) {
-            match self.speak_opts(&s) {
-                Ok(o) => {
-                    let n = self.sh.speaker.say(&txt, o);
-                    self.sh.status(tf("spk.queued", &[&n]), crate::gemini::Level::Ok);
-                    if Some(&txt) == Some(&text.trim().to_string()) { text.clear(); }
-                }
-                Err(e) => self.sh.status(e, crate::gemini::Level::Warn),
-            }
+            if super::speak_widget::say(&self.sh, &s, &txt, false) && txt == text.trim() { text.clear(); }
+        }
+        // прослухати: лише в навушниках, текст лишається в полі
+        if let Some(txt) = listen.filter(|x| !x.is_empty()) {
+            super::speak_widget::say(&self.sh, &s, &txt, true);
         }
         ui.data_mut(|d| d.insert_temp(id, text));
 
@@ -110,6 +118,21 @@ impl App {
                         State::Failed(e) => (tf("spk.st_failed", &[e]), p.err),
                     };
                     ui.horizontal_wrapped(|ui| {
+                        // повтор: у мікрофон або лише прослухати
+                        if b.pcm.is_some() && matches!(b.state, State::Done | State::Cancelled) {
+                            if icon_button(ui, p, Icon::Play, 20.0, false, t("spk.replay_tip")).clicked() {
+                                match super::speak_widget::speak_opts(&self.sh, &s, false) {
+                                    Ok(o) => { self.sh.speaker.replay(b.id, o); }
+                                    Err(e) => self.sh.status(e, crate::gemini::Level::Warn),
+                                }
+                            }
+                            if icon_button(ui, p, Icon::Headphones, 20.0, false, t("spk.listen_tip")).clicked() {
+                                if let Ok(o) = super::speak_widget::speak_opts(&self.sh, &s, true) { self.sh.speaker.replay(b.id, o); }
+                            }
+                        }
+                        if b.listen_only {
+                            ui.label(RichText::new("🎧").font(ui_font(11.0)).color(p.warn));
+                        }
                         ui.label(RichText::new(label).font(mono(11.0)).color(col));
                         ui.label(RichText::new(&b.text).color(p.text));
                         if !b.spoken.is_empty() && b.spoken != b.text {
@@ -120,40 +143,5 @@ impl App {
             });
         }
         *self.sh.settings.lock().unwrap() = s;
-    }
-
-    /// Знімок налаштувань для черги: ключ, пристрої, голос, переклад.
-    fn speak_opts(&self, s: &Settings) -> Result<crate::speak::Opts, String> {
-        let key = self.sh.secrets.get(crate::secrets::GEMINI_KEY);
-        if key.trim().is_empty() {
-            return Err(t("spk.need_key").into());
-        }
-        let mut devices = vec![];
-        if s.spk_vmic {
-            let outs = crate::audio::list_output_devices();
-            let dev = if s.vmic_device.trim().is_empty() { crate::audio::find_virtual_cable(&outs) } else { Some(s.vmic_device.clone()) };
-            match dev {
-                Some(d) => devices.push(d),
-                None => return Err(t("vmic.no_cable").into()),
-            }
-        }
-        if s.spk_headphones {
-            let d = if s.output_device == DEV_NONE || s.output_device == DEV_SAME { DEV_DEFAULT.to_string() } else { s.output_device.clone() };
-            if !devices.contains(&d) { devices.push(d); }
-        }
-        if devices.is_empty() {
-            return Err(t("spk.no_target").into());
-        }
-        let lang = if s.spk_lang.is_empty() { s.source_lang.clone() } else { s.spk_lang.clone() };
-        Ok(crate::speak::Opts {
-            key,
-            tts_model: s.trn_tts_model.clone(),
-            voice: if s.spk_voice.trim().is_empty() { "Kore".into() } else { s.spk_voice.clone() },
-            style: s.spk_style.clone(),
-            translate_to: s.spk_translate.then_some(lang),
-            text_model: s.trn_text_model.clone(),
-            devices,
-            volume: s.spk_volume,
-        })
     }
 }

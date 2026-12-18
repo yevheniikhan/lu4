@@ -1,6 +1,6 @@
 //! Вікно субтитрів і плаваюча панель (окремі вікна, завжди поверх; працюють і при згорнутому головному вікні).
 use super::fonts::family_for;
-use super::state::{Shared, OVERLAY_ID, PANEL_ID};
+use super::state::{Shared, OVERLAY_ID, PANEL_ID, SPEAK_ID};
 use crate::config::{parse_hex, Settings};
 use crate::i18n::t;
 use egui::text::{LayoutJob, TextFormat};
@@ -28,10 +28,11 @@ fn remember_sent(ctx: &egui::Context, key: &'static str, value: Vec2) {
 
 /// Захист від зайвого порожнього вікна «egui window». Якщо eframe створив вікно, якого програма не
 /// показувала, просимо головне вікно перемалюватися: його кадр прибирає такі вікна. Подію записуємо в журнал.
-pub fn guard_stray_windows(ctx: &egui::Context, overlay_on: bool, panel_on: bool) {
+pub fn guard_stray_windows(ctx: &egui::Context, overlay_on: bool, panel_on: bool, speak_on: bool) {
     let mut known = vec![ViewportId::ROOT];
     if overlay_on { known.push(ViewportId::from_hash_of(OVERLAY_ID)); }
     if panel_on { known.push(ViewportId::from_hash_of(PANEL_ID)); }
+    if speak_on { known.push(ViewportId::from_hash_of(SPEAK_ID)); }
     let strays: Vec<(ViewportId, Option<String>)> = ctx.input(|i| {
         i.raw.viewports.iter().filter(|(id, _)| !known.contains(id)).map(|(id, v)| (*id, v.title.clone())).collect()
     });
@@ -174,9 +175,9 @@ pub fn show_overlay(ctx: &egui::Context, shared: Arc<Shared>, fonts: Arc<Vec<Str
 fn overlay_frame(ctx: &egui::Context, shared: &Arc<Shared>, fonts: &[String]) {
     {
         let g = shared.settings.lock().unwrap();
-        let (o, p) = (g.overlay_enabled, g.floating_enabled);
+        let (o, p, k) = (g.overlay_enabled, g.floating_enabled, g.spk_floating);
         drop(g);
-        guard_stray_windows(ctx, o, p);
+        guard_stray_windows(ctx, o, p, k);
     }
     let s = shared.settings.lock().unwrap().clone();
     let (lines, partial, captions) = {
@@ -379,9 +380,9 @@ pub fn rotation_text(s: &Settings, conn_age: f64) -> (String, bool) {
 fn panel_frame(ctx: &egui::Context, shared: &Arc<Shared>) {
     {
         let g = shared.settings.lock().unwrap();
-        let (o, p) = (g.overlay_enabled, g.floating_enabled);
+        let (o, p, k) = (g.overlay_enabled, g.floating_enabled, g.spk_floating);
         drop(g);
-        guard_stray_windows(ctx, o, p);
+        guard_stray_windows(ctx, o, p, k);
     }
     let s = shared.settings.lock().unwrap().clone();
     let e = s.effective();
