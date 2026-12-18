@@ -175,6 +175,8 @@ pub static TEST_BASE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(N
 /// Скільки разів продовжувати одну генерацію за токеном (кожен крок до ~64 тис. токенів).
 /// Скільки чекати відповіді на один запит генерації, перш ніж повторити його.
 const STALL: Duration = Duration::from_secs(8 * 60);
+/// Озвучка однієї фрази зазвичай триває секунди; довше мовчання означає завислий запит.
+const TTS_STALL: Duration = Duration::from_secs(60);
 const MAX_HOPS: usize = 24;
 
 /// Токен продовження генерації: у кандидаті (camelCase чи snake_case) або на верхньому рівні.
@@ -264,6 +266,11 @@ impl Client {
     }
 
     fn post_json(&self, url: &str, body: &Value) -> R<Value> {
+        self.post_json_stall(url, body, STALL)
+    }
+
+    /// Як `post_json`, але з власною межею мовчання моделі (озвучка однієї фрази не має чекати хвилинами).
+    fn post_json_stall(&self, url: &str, body: &Value, stall: Duration) -> R<Value> {
         let mut delay = 2;
         let mut last = ApiError::net("no attempt");
         for _ in 0..4 {
@@ -283,9 +290,9 @@ impl Client {
                     Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                         if self.cancelled() { return Err(Self::cancel_err()); }
                         // модель мовчить надто довго: відповідь відкидаємо, запит повторюється
-                        if started.elapsed() > STALL {
-                            log::warn!("genai: no response in {} s, retrying", STALL.as_secs());
-                            break Err(ApiError::net(format!("no response in {} min", STALL.as_secs() / 60)));
+                        if started.elapsed() > stall {
+                            log::warn!("genai: no response in {} s, retrying", stall.as_secs());
+                            break Err(ApiError::net(format!("no response in {} s", stall.as_secs())));
                         }
                     }
                     Err(_) => break Err(ApiError::net("request thread ended")),
@@ -413,13 +420,13 @@ impl Client {
             "contents": [{"role": "user", "parts": [part]}],
             "generationConfig": {"responseModalities": ["AUDIO"], "speechConfig": {"voiceConfig": {"voice": voice}}}
         });
-        let v = match self.post_json(&url, &body) {
+        let v = match self.post_json_stall(&url, &body, TTS_STALL) {
             Ok(v) => v,
             // старіша схема голосу
             Err(e) if e.is_invalid_argument() => {
                 let mut b2 = body.clone();
                 b2["generationConfig"]["speechConfig"] = json!({"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice}}});
-                self.post_json(&url, &b2)?
+                self.post_json_stall(&url, &b2, TTS_STALL)?
             }
             Err(e) => return Err(e),
         };

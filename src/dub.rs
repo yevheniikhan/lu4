@@ -372,11 +372,12 @@ fn speak(client: &Client, o: &DubOpts, text: &str, voice: &str, tmp: &Path, canc
     }
     let mut last = String::new();
     let fallback = if o.engine != "local" && o.designed.iter().any(|(_, v)| v == voice) { Some(o.voice.clone()) } else { None };
-    for attempt in 0..4 {
+    // запит сам повторюється при збоях мережі й лімітах; тут ще одна спроба (запасним голосом, якщо є)
+    for attempt in 0..2 {
         if cancel.load(Ordering::Relaxed) {
             return Err(crate::i18n::t("trn.cancelled").into());
         }
-        let v = if attempt >= 2 { fallback.as_deref().unwrap_or(voice) } else { voice };
+        let v = if attempt >= 1 { fallback.as_deref().unwrap_or(voice) } else { voice };
         let r = if o.engine == "local" {
             crate::vtx::local_tts(&o.local_url, &o.local_model, v, text)
         } else {
@@ -399,8 +400,9 @@ fn speak(client: &Client, o: &DubOpts, text: &str, voice: &str, tmp: &Path, canc
 
 /// Озвучує сегменти й зводить доріжку. Повертає тривалість і кількість сегментів, які не вдалося озвучити
 /// (на їхньому місці тиша; завдання не зупиняється через окремі фрази).
+/// `progress(готово, усього, помилок)` викликається щопівсекунди, поки фрази озвучуються.
 pub fn synthesize(client: &Client, o: &DubOpts, tr: &Transcript, out_wav: &Path, tmp: &Path,
-                  progress: &dyn Fn(usize, usize), cancel: &AtomicBool) -> Result<(f64, usize), String> {
+                  progress: &dyn Fn(usize, usize, usize), cancel: &AtomicBool) -> Result<(f64, usize), String> {
     std::fs::create_dir_all(tmp).map_err(|e| e.to_string())?;
     let n = tr.segments.len();
     let spec = hound::WavSpec { channels: 1, sample_rate: TTS_RATE, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
@@ -416,24 +418,39 @@ pub fn synthesize(client: &Client, o: &DubOpts, tr: &Transcript, out_wav: &Path,
             return Err(crate::i18n::t("trn.cancelled").into());
         }
         let w1 = (w0 + WINDOW).min(n);
-        progress(w0, n);
+        progress(w0, n, failed);
         // паралельний синтез вікна (4 потоки)
         let results: Arc<Mutex<Vec<Option<Result<Vec<i16>, String>>>>> = Arc::new(Mutex::new(vec![None; w1 - w0]));
         let next = Arc::new(std::sync::atomic::AtomicUsize::new(w0));
+        let done = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let bad = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         std::thread::scope(|sc| {
             // локальний сервер зазвичай обробляє запити по одному
             let threads = if o.engine == "local" { 1 } else { 4 };
+            let mut hs = vec![];
             for _ in 0..threads {
-                let (results, next, voices) = (results.clone(), next.clone(), &voices);
-                sc.spawn(move || loop {
+                let (results, next, voices, done, bad) = (results.clone(), next.clone(), &voices, done.clone(), bad.clone());
+                hs.push(sc.spawn(move || loop {
                     let i = next.fetch_add(1, Ordering::Relaxed);
                     if i >= w1 || cancel.load(Ordering::Relaxed) {
                         break;
                     }
                     let text = tr.segments[i].text.trim();
                     let r = if text.is_empty() { Ok(vec![]) } else { speak(client, o, text, &voices[i], tmp, cancel) };
+                    if r.is_err() { bad.fetch_add(1, Ordering::Relaxed); }
                     results.lock().unwrap()[i - w0] = Some(r);
-                });
+                    done.fetch_add(1, Ordering::Relaxed);
+                }));
+            }
+            // прогрес по кожній фразі, а не лише по вікнах
+            let mut last = usize::MAX;
+            while hs.iter().any(|h| !h.is_finished()) {
+                let d = done.load(Ordering::Relaxed);
+                if d != last {
+                    last = d;
+                    progress(w0 + d, n, failed + bad.load(Ordering::Relaxed));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(500));
             }
         });
         let res = Arc::try_unwrap(results).map_err(|_| "internal")?.into_inner().unwrap();
@@ -488,7 +505,7 @@ pub fn synthesize(client: &Client, o: &DubOpts, tr: &Transcript, out_wav: &Path,
         written += 1;
     }
     w.finalize().map_err(|e| e.to_string())?;
-    progress(n, n);
+    progress(n, n, failed);
     Ok((written as f64 / TTS_RATE as f64, failed))
 }
 

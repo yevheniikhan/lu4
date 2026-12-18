@@ -20,6 +20,9 @@ All notable changes to STRILA are documented here. The format follows
 - Subtitles: a switch to turn the recognition vocabulary off, to compare recognition with and without it.
 
 ### Fixed
+- Video dubbing showed "phrase 0 of N" for many minutes: progress was reported only once per batch of 24 phrases, and a
+  speech request that hung waited 8 minutes before a retry. Progress now updates phrase by phrase (also on the step
+  card, with the number of phrases that failed), and a speech request that gets no answer within 60 s is retried.
 - Reviewed captions came in bursts with long gaps: each batch waited for the previous one, Google Search slowed every
   batch, and the auto glossary held up the display. Batches are now reviewed in parallel and shown in order, without
   search (search now runs only for the auto glossary, in the background); a batch not reviewed within 9 s is shown as
