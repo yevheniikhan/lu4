@@ -504,6 +504,16 @@ impl App {
                 let cost = self.sh.dialogue_cost();
                 readout(ui, p, t("m.dialogue_cost"), &format!("USD {cost:.3}"), p.text, 96.0)
                     .on_hover_text(t("m.dialogue_cost_hint"));
+                // субтитри без перекладу: свій час і вартість; інакше додаткові витрати поза сесією перекладу
+                if self.sh.captions_on() {
+                    let (d, c) = self.sh.captions_meter();
+                    readout(ui, p, t("m.cap_cost"), &format!("USD {c:.3}"), p.text, 96.0).on_hover_text(t("m.cap_cost_hint"));
+                    readout(ui, p, t("m.cap_time"), &fmt_hms(d), p.text, 76.0);
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+                } else if crate::costs::total() > 0.0005 {
+                    readout(ui, p, t("m.extra_cost"), &format!("USD {:.3}", crate::costs::total()), p.text2, 96.0)
+                        .on_hover_text(t("m.extra_cost_hint"));
+                }
                 let tv = self.sh.timer.lock().unwrap().clone();
                 let now = chrono::Local::now().naive_local();
                 if !fits(ui, 76.0) { return; }
@@ -1247,6 +1257,38 @@ impl App {
         let mut s = self.sh.settings.lock().unwrap().clone();
         let monitor = ui.ctx().input(|i| i.viewport().monitor_size).unwrap_or(Vec2::new(1920.0, 1080.0));
         let sh = self.sh.clone();
+        if section_header(ui, p, "sub-mode", t("sm.h"), true) {
+            ui.add_space(6.0);
+            let modes = [("live", t("sm.live").to_string()), ("blocks", t("sm.blocks").to_string()), ("reviewed", t("sm.reviewed").to_string())];
+            row(ui, p, t("sm.mode"), |ui| segmented(ui, p, &mut s.overlay_mode, &modes, None));
+            hint(ui, p, match s.overlay_mode.as_str() { "blocks" => t("sm.blocks_hint"), "reviewed" => t("sm.reviewed_hint"), _ => t("sm.live_hint") });
+            if s.overlay_mode != "live" {
+                row(ui, p, t("sm.chars"), |ui| ui.add(egui::Slider::new(&mut s.cue_chars, 24..=80)));
+                row(ui, p, t("sm.cps"), |ui| ui.add(egui::Slider::new(&mut s.cue_cps, 8.0..=30.0).step_by(0.5)));
+                hint(ui, p, t("sm.timing_hint"));
+            }
+            if s.overlay_mode == "reviewed" {
+                row(ui, p, t("sm.model"), |ui| transcribe_page::model_combo(ui, p, "rev-model", &mut s.rev_model, "text"));
+                row(ui, p, "", |ui| ui.checkbox(&mut s.rev_search, t("sm.search")));
+                row(ui, p, t("sm.delay"), |ui| ui.add(egui::Slider::new(&mut s.rev_delay_s, 2.0..=20.0).step_by(0.5).suffix(" s")));
+                row(ui, p, t("sm.hints"), |ui| ui.add(egui::TextEdit::multiline(&mut s.rev_hints).hint_text(t("sm.hints_ph")).desired_rows(3).desired_width(ui.available_width())));
+                let auto = self.sh.live.lock().unwrap().auto_glossary.clone();
+                if !auto.is_empty() {
+                    row(ui, p, t("sm.auto"), |ui| {
+                        ui.vertical(|ui| {
+                            ui.add(egui::Label::new(RichText::new(&auto).font(ui_font(12.0)).color(p.text2)).wrap());
+                            if ui.small_button(t("sm.auto_add")).clicked() {
+                                let add = auto.lines().last().unwrap_or("").to_string();
+                                s.rev_hints = format!("{}\n{add}", s.rev_hints.trim()).trim().to_string();
+                            }
+                        });
+                    });
+                }
+                hint(ui, p, t("sm.auto_hint"));
+                if self.sh.secrets.get(GEMINI_KEY).is_empty() { hint(ui, p, t("spk.need_key")); }
+            }
+            ui.add_space(8.0);
+        }
         if section_header(ui, p, "sub-style", t("sub.style"), true) {
             ui.add_space(8.0);
             // мініатюри стилів
@@ -1723,6 +1765,10 @@ impl eframe::App for App {
         self.apply_theme(ctx, &p);
         self.hotkeys(ctx);
         self.poll_meeting();
+        {
+            let s = self.sh.settings.lock().unwrap().clone();
+            self.sh.sync_subtitles(&s);
+        }
         egui::TopBottomPanel::top("toolbar").exact_height(54.0)
             .frame(egui::Frame::new().fill(p.panel).inner_margin(Margin::symmetric(12, 0)))
             .show(ctx, |ui| self.toolbar(ui, &p));

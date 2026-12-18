@@ -66,6 +66,23 @@ impl Hub {
         (hub, errs)
     }
 
+    /// Окремі з'єднання (наприклад, для рецензованих субтитрів): ID клієнта з суфіксом, щоб брокер не
+    /// розірвав основне з'єднання з тим самим ID.
+    pub fn start_suffixed(s: &crate::config::Settings, secrets: &crate::secrets::Secrets, suffix: &str) -> (Self, Vec<String>) {
+        let mut s = s.clone();
+        let base = |id: &str| if id.trim().is_empty() { format!("strila-{}", std::process::id()) } else { id.trim().to_string() };
+        s.mqtt_client_id = format!("{}{suffix}", base(&s.mqtt_client_id));
+        s.mqtt2_client_id = format!("{}{suffix}2", base(&s.mqtt2_client_id));
+        Self::start(&s, secrets)
+    }
+
+    /// Рецензований (вичитаний) субтитр: тема «…/reviewed».
+    pub fn reviewed(&self, lang: &str, text: &str, wall: f64) {
+        for (p, f) in &self.pubs {
+            if passes(f, true, lang) { p.reviewed(lang, text, wall); }
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.pubs.is_empty()
     }
@@ -174,6 +191,11 @@ impl Publisher {
             "channel": sub, "lang": lang, "direction": dir, "text": text, "time": wall,
         }).to_string();
         let _ = self.tx.send(Msg::Publish(format!("{}/{sub}", self.topic), payload.into_bytes(), false));
+    }
+
+    pub fn reviewed(&self, lang: &str, text: &str, wall: f64) {
+        let payload = json!({"type": "line", "channel": "reviewed", "lang": lang, "text": text, "time": wall}).to_string();
+        let _ = self.tx.send(Msg::Publish(format!("{}/reviewed", self.topic), payload.into_bytes(), false));
     }
 
     pub fn state(&self, running: bool, dir: &str) {

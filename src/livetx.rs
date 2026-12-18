@@ -132,6 +132,8 @@ impl GeminiLive {
 impl Feeder for GeminiLive {
     fn feed(&self, ch: usize, c: &AudioChunk) {
         if let Some(g) = self.chans.get(ch) {
+            // хвилина живого розпізнавання: PCM16 моно 16 кГц = 32 000 байт на секунду
+            crate::costs::add(c.pcm.len() as f64 / 32000.0 / 60.0 * crate::costs::live_per_min(LIVE_MODELS[0]));
             let _ = g.tx.send(c.pcm.clone());
         }
     }
@@ -452,6 +454,19 @@ impl Segmenter {
     }
 }
 
+/// Підказка для живого Whisper, яку можна оновлювати на льоту (терміни з автоглосарія рецензента).
+static LIVE_PROMPT: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+pub fn set_live_prompt(p: &str) {
+    // Whisper бере в підказку лише кількасот токенів: тримаємо коротко
+    *LIVE_PROMPT.lock().unwrap() = p.chars().take(600).collect();
+}
+
+fn live_prompt(base: &str) -> String {
+    let extra = LIVE_PROMPT.lock().unwrap().clone();
+    if extra.is_empty() { base.to_string() } else if base.is_empty() { extra } else { format!("{base} {extra}") }
+}
+
 pub struct WhisperLive {
     seg: Mutex<[Segmenter; 2]>,
     tx: Mutex<Option<std::sync::mpsc::Sender<(usize, Phrase)>>>,
@@ -486,6 +501,7 @@ impl WhisperLive {
                     warned = true;
                     status(crate::i18n::t("live.lagging").into(), gemini::Level::Warn);
                 }
+                let prompt = live_prompt(&prompt);
                 match session.run(&ph.pcm, lang.as_deref(), &prompt, true, &|_| {}, &c2) {
                     Ok((segs, code)) => {
                         let text = segs.iter().map(|s| s.text.as_str()).collect::<Vec<_>>().join(" ");

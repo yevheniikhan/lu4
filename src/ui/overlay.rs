@@ -7,7 +7,7 @@ use egui::text::{LayoutJob, TextFormat};
 use super::widgets::*;
 use egui::{Align, Align2, Color32, Stroke, FontId, Galley, Pos2, Rect, Sense, Vec2, ViewportBuilder, ViewportCommand, ViewportId};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 
 /// Надсилає команду вікну лише тоді, коли бажане значення змінилося від попереднього надісланого.
@@ -187,9 +187,26 @@ fn overlay_frame(ctx: &egui::Context, shared: &Arc<Shared>, fonts: &[String]) {
                 live.ov_partial[i].clear();
             }
         }
-        ([live.ov_lines[0].iter().cloned().collect::<Vec<_>>(), live.ov_lines[1].iter().cloned().collect::<Vec<_>>()],
-         live.ov_partial.clone(), live.captions)
+        if live.sub_mode != "live" {
+            // блоками: на екрані цілий блок, поки його встигнуть прочитати; незакінчене речення після паузи
+            // в мовленні віддається як є; проміжний текст не показується, щоб нічого не стрибало
+            let now = Instant::now();
+            let cfg = live.cue_cfg.clone();
+            let mut cue: [Vec<String>; 2] = [vec![], vec![]];
+            for i in 0..2 {
+                if live.pacer[i].has_tail() && live.cue_last_push[i].elapsed().as_secs_f32() > 2.5 {
+                    live.pacer[i].flush(&cfg);
+                }
+                if let Some(c) = live.pacer[i].tick(now, &cfg) { cue[i].push(c); }
+            }
+            (cue, [String::new(), String::new()], live.captions)
+        } else {
+            ([live.ov_lines[0].iter().cloned().collect::<Vec<_>>(), live.ov_lines[1].iter().cloned().collect::<Vec<_>>()],
+             live.ov_partial.clone(), live.captions)
+        }
     };
+    // блок має щонайменше два рядки
+    let s = if s.overlay_mode != "live" && s.overlay_lines < 2 { let mut x = s; x.overlay_lines = 2; x } else { s };
     // Вікно субтитрів оновлює себе саме (чужі запити на перемальовування можуть створити зайве вікно egui).
     if shared.live.lock().map(|l| l.running || l.starting || l.meeting_live).unwrap_or(false) {
         ctx.request_repaint_after(Duration::from_millis(80));

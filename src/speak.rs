@@ -172,7 +172,10 @@ fn translate(client: &Client, model: &str, text: &str, lang: &str) -> Result<Str
         "You translate short spoken remarks for a person who cannot speak right now. Translate the user's text into {}. \
          Keep the meaning, tone and names; keep it natural for speaking aloud. Output only the translation.",
         crate::dub::lang_name(lang));
-    client.generate(model, &system, text, false, "low").map(|g| g.text.trim().to_string()).map_err(|e| e.to_string())
+    client.generate(model, &system, text, false, "low").map(|g| {
+        crate::costs::add(crate::costs::tokens(model, g.tokens_in, g.tokens_out));
+        g.text.trim().to_string()
+    }).map_err(|e| e.to_string())
 }
 
 fn worker(rx: mpsc::Receiver<Cmd>, blocks: Arc<Mutex<Vec<Block>>>, busy: Arc<AtomicBool>,
@@ -225,6 +228,7 @@ fn worker(rx: mpsc::Receiver<Cmd>, blocks: Arc<Mutex<Vec<Block>>>, busy: Arc<Ato
                     Ok(p) => p,
                     Err(e) => { set(&blocks, &notify, id, |b| b.state = State::Failed(e.to_string())); busy.store(false, Ordering::Relaxed); continue; }
                 };
+                crate::costs::add(crate::costs::tts(&o.tts_model, spoken.chars().count(), pcm.len() as f64 / 24000.0));
                 if cancelled(&blocks, id) { busy.store(false, Ordering::Relaxed); continue; }
                 if devs != o.devices {
                     players.clear();

@@ -5,6 +5,25 @@ All notable changes to STRILA are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.8.5-beta] - 2026-12-18
+
+### Added
+- **Block captions** (Subtitles → Display mode → Blocks): captions appear as whole blocks of at most two lines
+  (42 characters per line by default) and stay on screen for reading time (15 characters per second by default,
+  at least 1.2 s), instead of growing word by word. An unfinished sentence waits for its end; when blocks pile up,
+  the display speeds up so it does not fall behind. Partial text is not shown in this mode.
+- **Reviewed captions** (Display mode → Reviewed): a second model reads each batch of recognised lines with the
+  previous context, can check unfamiliar names and terms with Google Search, fixes only recognition errors and
+  shows the corrected blocks a few seconds later (6 s by default). Your own terms and names can be added as hints.
+  Fixes are listed in the log; reviewed lines are also published to MQTT under `{topic}/reviewed`.
+- **Auto glossary**: while reviewing, the model works out the topic and key terms about every 1200 characters of
+  text and uses them for later batches. The list is shown on the Subtitles page and can be added to your terms in
+  one click. For the local Whisper engine the terms also go straight into the recognition prompt.
+- **Cost of captions and extras**: during captions the toolbar shows their running time and estimated cost
+  (live recognition per minute of audio, reviewer by tokens); the cost is also given when captions stop. Outside
+  captions the toolbar shows extra costs since the app started: separate recognition of the original, reviewer,
+  type-to-speak translation and speech.
+
 ## [0.8.4-beta] - 2026-12-18
 
 ### Added

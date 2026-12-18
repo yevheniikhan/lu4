@@ -320,6 +320,15 @@ pub struct Settings {
     pub overlay_corner: f32,
     pub overlay_line_spacing: f32,
     pub overlay_show_partial: bool,
+    /// показ субтитрів: «live» (як розпізнається), «blocks» (цілі блоки), «reviewed» (блоки після вичитки)
+    pub overlay_mode: String,
+    pub cue_chars: u32,
+    pub cue_cps: f32,
+    /// рецензент субтитрів: модель, пошук Google, найбільше запізнення, тема й терміни
+    pub rev_model: String,
+    pub rev_search: bool,
+    pub rev_delay_s: f32,
+    pub rev_hints: String,
     pub overlay_partial_dim: bool,
     pub overlay_show_source: bool,
     pub overlay_source_pos: String,
@@ -412,6 +421,13 @@ impl Default for Settings {
             cap_source: "others".into(),
             cap_lang: "uk".into(),
             cap_lang2: String::new(),
+            overlay_mode: "live".into(),
+            cue_chars: 42,
+            cue_cps: 15.0,
+            rev_model: "gemini-3.8-flash".into(),
+            rev_search: true,
+            rev_delay_s: 6.0,
+            rev_hints: String::new(),
             spk_vmic: true,
             spk_headphones: false,
             spk_translate: false,
@@ -674,6 +690,9 @@ impl Settings {
             match l.as_str() { "zh" => *l = "zh-Hans".into(), "pt" => *l = "pt-BR".into(), _ => {} }
         }
         if self.cap_lang.is_empty() { self.cap_lang = "auto".into(); }
+        if !["live", "blocks", "reviewed"].contains(&self.overlay_mode.as_str()) { self.overlay_mode = "live".into(); }
+        self.cue_chars = self.cue_chars.clamp(24, 80);
+        self.cue_cps = self.cue_cps.clamp(8.0, 30.0);
         if self.mqtt_filter.is_empty() { self.mqtt_filter = "all".into(); }
         if self.mqtt2_filter.is_empty() { self.mqtt2_filter = "all".into(); }
         if !["gemini", "whisper"].contains(&self.cap_engine.as_str()) {

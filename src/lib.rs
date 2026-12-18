@@ -2,9 +2,12 @@
 pub mod audio;
 pub mod catalog;
 pub mod config;
+pub mod cues;
 pub mod controller;
+pub mod costs;
 pub mod dub;
 pub mod langs;
+pub mod review;
 pub mod speak;
 pub mod duplex;
 pub mod gemini;

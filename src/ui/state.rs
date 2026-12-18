@@ -33,6 +33,14 @@ pub struct Live {
     pub ov_lines: [VecDeque<String>; 2],
     pub ov_partial: [String; 2],
     pub ov_last_update: Instant,
+    /// показ блоками: черга блоків по каналах, режим, параметри, рецензент
+    pub pacer: [crate::cues::Pacer; 2],
+    pub cue_last_push: [Instant; 2],
+    pub sub_mode: String,
+    pub cue_cfg: crate::cues::CueCfg,
+    pub reviewer: Option<Arc<crate::review::Reviewer>>,
+    /// автоглосарій рецензента (тема й терміни за контекстом)
+    pub auto_glossary: String,
     pub metrics: Option<Metrics>,
     pub levels: (f32, f32),
     pub running: bool,
@@ -49,6 +57,26 @@ pub struct Live {
     pub captions: bool,
 }
 
+impl Live {
+    /// Готова фраза для накладки: у «живому» режимі одразу, у «блоках» у чергу блоків,
+    /// у «рецензованих» спершу до рецензента (виправлене повертається в чергу блоків).
+    pub fn final_line(&mut self, i: usize, text: String, lang: &str) {
+        self.ov_lines[i].push_back(text.clone());
+        while self.ov_lines[i].len() > 30 { self.ov_lines[i].pop_front(); }
+        match self.sub_mode.as_str() {
+            "reviewed" if self.reviewer.is_some() => {
+                if let Some(r) = &self.reviewer { r.push(i, &text, lang); }
+            }
+            "blocks" | "reviewed" => {
+                let cfg = self.cue_cfg.clone();
+                self.pacer[i].push(&text, &cfg);
+                self.cue_last_push[i] = Instant::now();
+            }
+            _ => {}
+        }
+    }
+}
+
 impl Default for Live {
     fn default() -> Self {
         Self {
@@ -59,6 +87,12 @@ impl Default for Live {
             ov_lines: [VecDeque::new(), VecDeque::new()],
             ov_partial: [String::new(), String::new()],
             ov_last_update: Instant::now(),
+            pacer: Default::default(),
+            cue_last_push: [Instant::now(), Instant::now()],
+            sub_mode: "live".into(),
+            cue_cfg: Default::default(),
+            reviewer: None,
+            auto_glossary: String::new(),
             metrics: None,
             levels: (-120.0, -120.0),
             running: false,
@@ -98,6 +132,7 @@ impl Live {
             self.partial[i].clear();
             self.ov_lines[i].clear();
             self.ov_partial[i].clear();
+            self.pacer[i].clear();
         }
     }
 }
@@ -118,6 +153,10 @@ pub struct Shared {
     pub meeting_busy: std::sync::atomic::AtomicBool,
     /// режим «лише субтитри»: живе розпізнавання без перекладу й без запису звуку
     pub captions: Mutex<Option<crate::meeting::Recorder>>,
+    /// параметри поточного рецензента (щоб перезапускати лише при зміні)
+    review_sig: Mutex<String>,
+    /// початок поточних субтитрів і лічильник витрат на ту мить
+    pub cap_started: Mutex<Option<(Instant, f64)>>,
     /// «Написати й озвучити»
     pub speaker: crate::speak::Speaker,
     pub dialogue: Arc<Mutex<DialogueStore>>,
@@ -150,6 +189,8 @@ impl Shared {
             meeting_segs: Mutex::new(None),
             meeting_busy: Default::default(),
             captions: Mutex::new(None),
+            review_sig: Mutex::new(String::new()),
+            cap_started: Mutex::new(None),
             speaker: Default::default(),
             dialogue: Arc::new(Mutex::new(DialogueStore::new(root))),
             secrets: Arc::new(Secrets::new()),
@@ -391,6 +432,8 @@ impl Shared {
     pub fn toggle_captions(self: &Arc<Self>) {
         if let Some(r) = self.captions.lock().unwrap().take() {
             let sh = self.clone();
+            let (dur, cost) = self.captions_meter();
+            *self.cap_started.lock().unwrap() = None;
             std::thread::Builder::new().name("captions-stop".into()).spawn(move || {
                 let res = r.stop();
                 {
@@ -401,7 +444,7 @@ impl Shared {
                     live.captions = false;
                 }
                 match res {
-                    Ok(folder) => sh.status(tf("cap.saved", &[&folder.display()]), Level::Ok),
+                    Ok(folder) => sh.status(tf("cap.saved", &[&folder.display(), &fmt_dur(dur), &format!("{cost:.3}")]), Level::Ok),
                     Err(e) => sh.status(e, Level::Warn),
                 }
                 sh.repaint_all();
@@ -479,6 +522,7 @@ impl Shared {
             Ok(r) => {
                 self.status(tf("cap.started", &[&if channels[0] { r.others_name.clone() } else { r.mic_name.clone() }]), Level::Ok);
                 *self.captions.lock().unwrap() = Some(r);
+                *self.cap_started.lock().unwrap() = Some((Instant::now(), crate::costs::total()));
             }
             Err(e) => {
                 let mut l = self.live.lock().unwrap();
@@ -489,6 +533,63 @@ impl Shared {
             }
         }
         self.repaint_all();
+    }
+
+    /// Режим показу субтитрів і рецензент: викликається щокадру, перезапускає рецензента лише при зміні.
+    pub fn sync_subtitles(self: &Arc<Self>, s: &Settings) {
+        let cfg = crate::cues::CueCfg { line_chars: s.cue_chars as usize, cps: s.cue_cps, ..Default::default() };
+        let want = s.overlay_mode == "reviewed";
+        let key = if want { self.secrets.get(crate::secrets::GEMINI_KEY) } else { String::new() };
+        let sig = if want && !key.is_empty() {
+            format!("{}|{}|{}|{}|{}|{}", s.rev_model, s.rev_search, s.rev_delay_s, s.rev_hints, s.mqtt_enabled || s.mqtt2_enabled, key.len())
+        } else { String::new() };
+        let changed = *self.review_sig.lock().unwrap() != sig;
+        let reviewer = if changed && !sig.is_empty() {
+            let (hub, errs) = crate::mqtt::Hub::start_suffixed(s, &self.secrets, "-rev");
+            for e in errs { self.status(tf("st.mqtt_err", &[&e]), Level::Warn); }
+            let weak = Arc::downgrade(self);
+            let out: crate::review::OnOut = Arc::new(move |ch, text, lang, fixes| {
+                hub.reviewed(&lang, &text, crate::transcript::now_unix());
+                if let Some(sh) = weak.upgrade() {
+                    let mut live = sh.live.lock().unwrap();
+                    for (a, b) in &fixes { live.log(tf("rev.fixed", &[a, b])); }
+                    let cfg = live.cue_cfg.clone();
+                    live.pacer[ch].push(&text, &cfg);
+                    live.cue_last_push[ch] = Instant::now();
+                    live.ov_last_update = Instant::now();
+                    drop(live);
+                    sh.repaint_all();
+                }
+            });
+            let o = crate::review::Opts { key, model: s.rev_model.clone(), search: s.rev_search, hints: s.rev_hints.clone(), delay_s: s.rev_delay_s };
+            let weak = Arc::downgrade(self);
+            let on_gl: crate::review::OnGlossary = Arc::new(move |g| {
+                if let Some(sh) = weak.upgrade() {
+                    let mut live = sh.live.lock().unwrap();
+                    live.log(tf("rev.glossary", &[&g.replace('\n', " · ")]));
+                    live.auto_glossary = g;
+                }
+            });
+            Some(Arc::new(crate::review::Reviewer::start(o, out, Some(on_gl))))
+        } else { None };
+        let mut live = self.live.lock().unwrap();
+        if live.sub_mode != s.overlay_mode {
+            for p in live.pacer.iter_mut() { p.clear(); }
+            live.sub_mode = s.overlay_mode.clone();
+        }
+        live.cue_cfg = cfg;
+        if changed {
+            live.reviewer = reviewer;
+            *self.review_sig.lock().unwrap() = sig;
+        }
+    }
+
+    /// Тривалість поточних субтитрів (с) і їхня вартість (USD, розпізнавання й рецензент).
+    pub fn captions_meter(&self) -> (f64, f64) {
+        match *self.cap_started.lock().unwrap() {
+            Some((t, c)) => (t.elapsed().as_secs_f64(), crate::costs::total() - c),
+            None => (0.0, 0.0),
+        }
     }
 
     pub fn captions_on(&self) -> bool {
@@ -518,10 +619,9 @@ impl Shared {
                     live.ov_partial[i].clear();
                     let time = chrono::Local::now().format("%H:%M:%S").to_string();
                     let lang = ev.lang.split('-').next().unwrap_or("").to_string();
-                    live.lines[i].push_back(Line { time, lang, text: ev.text.clone(), reverse: i == 1, event: false });
+                    live.lines[i].push_back(Line { time, lang: lang.clone(), text: ev.text.clone(), reverse: i == 1, event: false });
                     while live.lines[i].len() > 4000 { live.lines[i].pop_front(); }
-                    live.ov_lines[i].push_back(ev.text);
-                    while live.ov_lines[i].len() > 30 { live.ov_lines[i].pop_front(); }
+                    live.final_line(i, ev.text, &lang);
                 }
             }
             live.ov_last_update = Instant::now();
@@ -653,6 +753,12 @@ impl Shared {
     }
 }
 
+/// «1:05:09» з секунд.
+fn fmt_dur(sec: f64) -> String {
+    let s = sec.max(0.0) as u64;
+    format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+}
+
 /// Потік, що переносить події контролера в спільний стан (працює незалежно від вікон).
 pub fn spawn_pump(shared: Arc<Shared>, rx: std::sync::mpsc::Receiver<UiEvent>) {
     std::thread::Builder::new().name("ui-pump".into()).spawn(move || {
@@ -669,10 +775,9 @@ pub fn spawn_pump(shared: Arc<Shared>, rx: std::sync::mpsc::Receiver<UiEvent>) {
                         let i = if ch == Ch::Src { 0 } else { 1 };
                         let time = chrono::DateTime::from_timestamp(wall as i64, 0)
                             .map(|d| d.with_timezone(&chrono::Local).format("%H:%M:%S").to_string()).unwrap_or_default();
-                        live.lines[i].push_back(Line { time, lang, text: text.clone(), reverse, event: false });
+                        live.lines[i].push_back(Line { time, lang: lang.clone(), text: text.clone(), reverse, event: false });
                         while live.lines[i].len() > 4000 { live.lines[i].pop_front(); }
-                        live.ov_lines[i].push_back(text);
-                        while live.ov_lines[i].len() > 30 { live.ov_lines[i].pop_front(); }
+                        live.final_line(i, text, &lang);
                         live.ov_last_update = Instant::now();
                     }
                     UiEvent::Partial { ch, text } => {
@@ -728,10 +833,9 @@ pub fn spawn_pump_rev(shared: Arc<Shared>, rx: std::sync::mpsc::Receiver<UiEvent
                         let i = if ch == Ch::Src { 0 } else { 1 };
                         let time = chrono::DateTime::from_timestamp(wall as i64, 0)
                             .map(|d| d.with_timezone(&chrono::Local).format("%H:%M:%S").to_string()).unwrap_or_default();
-                        live.lines[i].push_back(Line { time, lang, text: text.clone(), reverse: true, event: false });
+                        live.lines[i].push_back(Line { time, lang: lang.clone(), text: text.clone(), reverse: true, event: false });
                         while live.lines[i].len() > 4000 { live.lines[i].pop_front(); }
-                        live.ov_lines[i].push_back(text);
-                        while live.ov_lines[i].len() > 30 { live.ov_lines[i].pop_front(); }
+                        live.final_line(i, text, &lang);
                         live.ov_last_update = Instant::now();
                     }
                     UiEvent::Partial { ch, text } => {
