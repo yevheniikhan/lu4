@@ -12,6 +12,9 @@ All notable changes to STRILA are documented here. The format follows
   input language itself and confuses similar languages. The original is now recognised by a separate Gemini Transcribe
   Live session told the input language (on by default, Connection › Model). Without it, lines that are plainly
   Russian or Serbian are labelled RU or SR instead of UK.
+- A video job stopped at Proofread with "empty response (MALFORMED_FUNCTION_CALL)": the model broke its Google Search
+  call. Such a request is now retried without search, and if proofreading still fails the job continues with the
+  recognised text (the stage is marked failed and can be restarted by clicking it).
 - Captions without translation listened to "PC sound" instead of the main source; they now use the source, device and
   gain from the Audio page.
 

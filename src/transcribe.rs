@@ -1056,20 +1056,34 @@ fn run(spec: &JobSpec, key: &str, ctx: &Ctx) -> Result<(), String> {
         ctx.step("proofread", crate::vtx::StepState::Running);
         ctx.stage(t("trn.st_context").into(), 0.72);
         let opts = refine::Opts { model: spec.proof().to_string(), thinking: spec.thinking.clone(), search: spec.search };
-        let (corrected, report_md, used) = refine::proofread(&client, &opts, &transcript, &context, &vocabulary, &|i, n| {
+        let res = refine::proofread(&client, &opts, &transcript, &context, &vocabulary, &|i, n| {
             ctx.stage(tf("trn.st_proof", &[&i, &n]), 0.75 + 0.1 * i as f32 / n.max(1) as f32);
             ctx.step_progress("proofread", i as f32 / n.max(1) as f32);
-        }, ctx.cancel).map_err(|e| e.to_string())?;
+        }, ctx.cancel);
+        // вичитка не обов'язкова: якщо модель не впоралась, ідемо далі з розпізнаним текстом
+        let (corrected, report_md, used) = match res {
+            Ok(x) => x,
+            Err(e) => {
+                ctx.check()?;
+                ctx.note(tf("wf.proof_failed", &[&e.to_string()]));
+                ctx.step("proofread", crate::vtx::StepState::Failed);
+                ctx.step_note("proofread", t("wf.proof_skipped").into());
+                (transcript.clone(), String::new(), (0, 0))
+            }
+        };
+        let proof_ok = !report_md.is_empty() || used != (0, 0);
         ctx.tokens(used.0, used.1);
         let mut f = corrected.save(&folder, "_corrected");
         let p = folder.join("corrections.md");
         if std::fs::write(&p, &report_md).is_ok() { f.push(p); }
         ctx.files(f);
         ctx.st.lock().unwrap().preview = corrected.to_txt().chars().take(20_000).collect();
-        ctx.step("proofread", crate::vtx::StepState::Done);
-        if skey.is_some() {
-            mark.proof_sig = proof_sig.clone();
-            mark.save(&folder);
+        if proof_ok {
+            ctx.step("proofread", crate::vtx::StepState::Done);
+            if skey.is_some() {
+                mark.proof_sig = proof_sig.clone();
+                mark.save(&folder);
+            }
         }
         corrected
     } else {

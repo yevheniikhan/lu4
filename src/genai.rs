@@ -514,9 +514,10 @@ impl Client {
     /// - порожня відповідь без продовження (STOP, MAX_TOKENS, збій) повторюється до двох разів.
     pub(crate) fn generate_body(&self, url: &str, body: &Value) -> R<GenOut> {
         let mut attempt = 0;
+        let mut base = body.clone();
         'outer: loop {
             let mut acc = GenOut::default();
-            let mut req = body.clone();
+            let mut req = base.clone();
             let mut reason = String::new();
             for _hop in 0..MAX_HOPS {
                 if self.cancelled() { return Err(Self::cancel_err()); }
@@ -545,6 +546,13 @@ impl Client {
             attempt += 1;
             if blocked || attempt > 2 {
                 return Err(ApiError::net(format!("empty response ({})", if reason.is_empty() { "empty" } else { &reason })));
+            }
+            // модель зіпсувала виклик інструмента (пошуку): повторюємо без інструментів
+            if matches!(reason.as_str(), "MALFORMED_FUNCTION_CALL" | "UNEXPECTED_TOOL_CALL") {
+                if let Some(o) = base.as_object_mut() {
+                    o.remove("tools");
+                    o.remove("toolConfig");
+                }
             }
             log::warn!("generate: empty response ({reason}), retry {attempt}");
             self.pause(Duration::from_secs(3 * attempt))?;
@@ -638,6 +646,25 @@ mod tests {
         assert_eq!((out.tokens_in, out.tokens_out), (5, 103));
         assert_eq!(*tokens.lock().unwrap(), vec!["", "", "t1", "t2"]);
         assert_eq!(calls.load(Ordering::SeqCst), 4);
+    }
+
+    #[test]
+    fn malformed_tool_call_retries_without_tools() {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<bool>::new()));
+        let seen2 = seen.clone();
+        let base = crate::testutil::serve(std::sync::Arc::new(move |_: &str, body: &str| {
+            let v: Value = serde_json::from_str(body).unwrap_or_default();
+            let had_tools = v.get("tools").is_some();
+            seen2.lock().unwrap().push(had_tools);
+            if had_tools {
+                (200, json!({"candidates": [{"finishReason": "MALFORMED_FUNCTION_CALL"}]}).to_string())
+            } else {
+                (200, json!({"candidates": [{"content": {"parts": [{"text": "ok"}]}, "finishReason": "STOP"}]}).to_string())
+            }
+        }));
+        let out = Client::with_base("k", &base).generate("m", "", "hi", true, "").unwrap();
+        assert_eq!(out.text, "ok");
+        assert_eq!(*seen.lock().unwrap(), vec![true, false]);
     }
 
     #[test]
