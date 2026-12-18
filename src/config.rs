@@ -72,6 +72,8 @@ pub struct Settings {
     pub source_lang: String,
     pub target_lang: String,
     pub echo_target: bool,
+    /// оригінал розпізнає окремий розпізнавач із заданою мовою входу (модель перекладу плутає схожі мови)
+    pub src_asr: bool,
     // інструкції перекладу (systemInstruction; лише на старті сесії)
     pub instructions_enabled: bool,
     /// Інструкції прямого напрямку (source_lang → target_lang).
@@ -137,6 +139,9 @@ pub struct Settings {
     /// «Лише субтитри»: рушій «gemini» або «whisper»; кого показувати: «others», «me», «both»
     pub cap_engine: String,
     pub cap_source: String,
+    /// мова субтитрів («auto» або код), друга мова для двомовних заходів («» немає)
+    pub cap_lang: String,
+    pub cap_lang2: String,
     pub trn_keep_original: bool,
     // переклад відео: пресет і рушії
     /// «local», «economy», «standard», «premium» (останній застосований пресет)
@@ -200,6 +205,17 @@ pub struct Settings {
     pub mqtt_client_id: String,
     pub mqtt_qos: u8,
     pub mqtt_partials: bool,
+    /// що йде на перший брокер: «all», «orig», «tr» або код мови
+    pub mqtt_filter: String,
+    /// другий брокер MQTT (наприклад, окремо для другої мови)
+    pub mqtt2_enabled: bool,
+    pub mqtt2_host: String,
+    pub mqtt2_port: u16,
+    pub mqtt2_tls: bool,
+    pub mqtt2_user: String,
+    pub mqtt2_topic: String,
+    pub mqtt2_client_id: String,
+    pub mqtt2_filter: String,
     // сесії
     pub session_strategy: String,
     pub use_compression: bool,
@@ -335,6 +351,7 @@ impl Default for Settings {
             source_lang: "en".into(),
             target_lang: "uk".into(),
             echo_target: false,
+            src_asr: true,
             instructions_enabled: true,
             instructions_text: String::new(),
             instructions_text_rev: String::new(),
@@ -384,6 +401,8 @@ impl Default for Settings {
             meet_retranscribe: false,
             cap_engine: "gemini".into(),
             cap_source: "others".into(),
+            cap_lang: "uk".into(),
+            cap_lang2: String::new(),
             trn_keep_original: true,
             trn_preset: "standard".into(),
             trn_auto_glossary: true,
@@ -429,6 +448,15 @@ impl Default for Settings {
             mqtt_client_id: String::new(),
             mqtt_qos: 0,
             mqtt_partials: false,
+            mqtt_filter: "all".into(),
+            mqtt2_enabled: false,
+            mqtt2_host: String::new(),
+            mqtt2_port: 1883,
+            mqtt2_tls: false,
+            mqtt2_user: String::new(),
+            mqtt2_topic: "strila/subtitles2".into(),
+            mqtt2_client_id: String::new(),
+            mqtt2_filter: "all".into(),
             session_strategy: "overlap".into(),
             use_compression: true,
             compression_trigger_tokens: 0,
@@ -624,6 +652,13 @@ impl Settings {
         if !["gemini", "whisper", "off"].contains(&self.meet_live.as_str()) {
             self.meet_live = "gemini".into();
         }
+        // старі коди мов: «zh» і «pt» тепер мають варіанти
+        for l in [&mut self.source_lang, &mut self.target_lang] {
+            match l.as_str() { "zh" => *l = "zh-Hans".into(), "pt" => *l = "pt-BR".into(), _ => {} }
+        }
+        if self.cap_lang.is_empty() { self.cap_lang = "auto".into(); }
+        if self.mqtt_filter.is_empty() { self.mqtt_filter = "all".into(); }
+        if self.mqtt2_filter.is_empty() { self.mqtt2_filter = "all".into(); }
         if !["gemini", "whisper"].contains(&self.cap_engine.as_str()) {
             self.cap_engine = "gemini".into();
         }

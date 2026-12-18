@@ -347,9 +347,16 @@ impl Shared {
     fn live_feeder(&self, s: &Settings, engine: &str, t0: Instant, on: crate::livetx::OnEvent, status: crate::livetx::OnStatus)
                    -> Option<Arc<dyn crate::livetx::Feeder>> {
         let lang: Option<String> = match s.trn_language.as_str() {
-            "uk" | "en" => Some(s.trn_language.clone()),
-            _ => None,
+            "" | "auto" => None,
+            l => Some(l.to_string()),
         };
+        self.live_feeder_langs(s, engine, lang.into_iter().collect(), t0, on, status)
+    }
+
+    /// Те саме з явним переліком мов (порожній: мову визначає модель).
+    fn live_feeder_langs(&self, s: &Settings, engine: &str, langs: Vec<String>, t0: Instant, on: crate::livetx::OnEvent,
+                         status: crate::livetx::OnStatus) -> Option<Arc<dyn crate::livetx::Feeder>> {
+        let lang = langs.first().cloned();
         match engine {
             "gemini" => {
                 let (s2, secrets) = (s.clone(), self.secrets.clone());
@@ -358,7 +365,7 @@ impl Shared {
                     x.model = model.to_string();
                     crate::gemini::build_endpoint(&x, &secrets).map_err(|e| e.to_string())
                 });
-                let langs: Vec<String> = lang.iter().map(|l| if l == "uk" { "uk-UA".to_string() } else { "en-US".to_string() }).collect();
+                let langs: Vec<String> = langs.iter().map(|l| crate::langs::locale(l)).collect();
                 match crate::livetx::GeminiLive::start(ep, langs, t0, on, status) {
                     Ok(g) => Some(Arc::new(g)),
                     Err(e) => { self.status(tf("live.failed", &[&e]), Level::Warn); None }
@@ -366,6 +373,7 @@ impl Shared {
             }
             "whisper" => {
                 let model = crate::whisper::model_path(&s.trn_whisper_model);
+                let lang = lang.map(|l| crate::gemini::base_lang(&l));
                 match crate::livetx::WhisperLive::start(model, lang, String::new(), t0, on, status) {
                     Ok(w) => Some(Arc::new(w)),
                     Err(e) => { self.status(tf("live.failed", &[&e]), Level::Warn); None }
@@ -414,11 +422,10 @@ impl Shared {
         }
         let t0 = Instant::now();
         let files = Arc::new(LiveFiles::new(&folder));
-        let mqtt = Arc::new(if s.mqtt_enabled {
-            crate::mqtt::Publisher::start(crate::mqtt::MqttCfg::from_settings(&s, self.secrets.get(crate::mqtt::PASSWORD_SECRET)))
-                .map_err(|e| self.status(tf("st.mqtt_err", &[&e]), Level::Warn)).ok()
-        } else { None });
-        if let Some(m) = mqtt.as_ref() { m.state(true, "captions"); }
+        let (hub, errs) = crate::mqtt::Hub::start(&s, &self.secrets);
+        for e in errs { self.status(tf("st.mqtt_err", &[&e]), Level::Warn); }
+        hub.state(true, "captions");
+        let mqtt = Arc::new(hub);
         {
             let mut live = self.live.lock().unwrap();
             live.clear_text();
@@ -429,12 +436,15 @@ impl Shared {
         }
         let weak = Arc::downgrade(self);
         let files2 = files.clone();
+        let cap_lang = if s.cap_lang == "auto" { String::new() } else { s.cap_lang.clone() };
+        let mqtt_partials = s.mqtt_partials;
         let on: crate::livetx::OnEvent = Arc::new(move |ev| {
-            if let Some(m) = mqtt.as_ref() {
-                let lang = crate::gemini::base_lang(&ev.lang);
+            {
+                // мова фрази: від розпізнавача, інакше задана мова субтитрів
+                let lang = if ev.lang.is_empty() { cap_lang.clone() } else { crate::gemini::base_lang(&ev.lang) };
                 let partial = ev.kind == crate::livetx::Kind::Partial;
-                if !partial || !ev.text.is_empty() {
-                    m.line(true, partial, &lang, if ev.ch == 0 { "others" } else { "me" }, &ev.text, crate::transcript::now_unix());
+                if (!partial || !ev.text.is_empty()) && (!partial || mqtt_partials) {
+                    mqtt.line(true, partial, &lang, if ev.ch == 0 { "main" } else { "me" }, &ev.text, crate::transcript::now_unix());
                 }
             }
             if let Some(sh) = weak.upgrade() {
@@ -446,14 +456,23 @@ impl Shared {
         let status: crate::livetx::OnStatus = Arc::new(move |m, l| {
             if let Some(sh) = weak.upgrade() { sh.status(m, l); }
         });
-        let Some(live) = self.live_feeder(&s, engine, t0, on, status) else {
+        let langs: Vec<String> = [s.cap_lang.clone(), s.cap_lang2.clone()].into_iter()
+            .filter(|l| !l.is_empty() && l != "auto").collect();
+        let Some(live) = self.live_feeder_langs(&s, engine, langs, t0, on, status) else {
             let mut l = self.live.lock().unwrap();
             l.meeting_live = false;
             l.captions = false;
             return;
         };
         let channels = match s.cap_source.as_str() { "me" => [false, true], "both" => [true, true], _ => [true, false] };
-        match crate::meeting::Recorder::start_with(&s, folder, t0, Some(live), channels, false) {
+        // «основне джерело» субтитрів: те саме, що на сторінці «Аудіо» (мікрофон, звук ПК чи вихід)
+        let mut rs = s.clone();
+        match s.input_kind.as_str() {
+            "system" => rs.meet_source = "system".into(),
+            "loopback" => { rs.meet_source = "device".into(); rs.meet_device = s.loopback_device.clone(); }
+            _ => { rs.meet_source = "device".into(); rs.meet_device = s.input_device.clone(); }
+        }
+        match crate::meeting::Recorder::start_with(&rs, folder, t0, Some(live), channels, false, s.input_gain_db) {
             Ok(r) => {
                 self.status(tf("cap.started", &[&if channels[0] { r.others_name.clone() } else { r.mic_name.clone() }]), Level::Ok);
                 *self.captions.lock().unwrap() = Some(r);

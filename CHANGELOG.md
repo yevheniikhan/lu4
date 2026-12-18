@@ -5,6 +5,23 @@ All notable changes to STRILA are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.8.3-beta] - 2026-12-18
+
+### Fixed
+- Ukrainian speech came out in the original column as Russian or Serbian: the live translation model guesses the
+  input language itself and confuses similar languages. The original is now recognised by a separate Gemini Transcribe
+  Live session told the input language (on by default, Connection › Model). Without it, lines that are plainly
+  Russian or Serbian are labelled RU or SR instead of UK.
+- Captions without translation listened to "PC sound" instead of the main source; they now use the source, device and
+  gain from the Audio page.
+
+### Added
+- Input and output languages are set explicitly, from all 79 languages Gemini Live Translate supports, with native
+  names and a search box.
+- Captions: caption language (or Auto) and an optional second language for bilingual events.
+- MQTT: a second broker, and a filter for each broker: everything, original only, translation only, or one language
+  (for example Ukrainian to one broker and English to the other).
+
 ## [0.8.2-beta] - 2026-12-17
 
 ### Added

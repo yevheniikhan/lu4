@@ -108,13 +108,13 @@ pub fn new_folder(root: &Path) -> PathBuf {
 impl Recorder {
     /// `folder` і `t0` задає той, хто запускає й живе розпізнавання, щоб час реплік збігався з записом.
     pub fn start(s: &Settings, folder: PathBuf, t0: Instant, live: Option<Arc<dyn crate::livetx::Feeder>>) -> Result<Self, String> {
-        Self::start_with(s, folder, t0, live, [true, true], true)
+        Self::start_with(s, folder, t0, live, [true, true], true, 0.0)
     }
 
     /// `channels`: які канали йдуть у живе розпізнавання (0 співрозмовники, 1 я);
     /// `keep_audio = false`: лише субтитри, звук не пишеться на диск.
     pub fn start_with(s: &Settings, folder: PathBuf, t0: Instant, live: Option<Arc<dyn crate::livetx::Feeder>>,
-                      channels: [bool; 2], keep_audio: bool) -> Result<Self, String> {
+                      channels: [bool; 2], keep_audio: bool, gain_db: f32) -> Result<Self, String> {
         std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
         let (po, pm) = (folder.join("others.wav"), folder.join("me.wav"));
         let others = Track::with_live(keep_audio.then_some(po.as_path()), t0, 0, live.clone().filter(|_| channels[0]))?;
@@ -127,9 +127,9 @@ impl Recorder {
         let worker = std::thread::Builder::new().name("meeting".into()).spawn(move || {
             let started = (|| {
                 let (cap, on) = match src.as_str() {
-                    "system" => crate::winmix::start("mix", 0.0, so, None).map(|(c, n)| (Capture::System(c), n))?,
-                    "device" => audio::start_input(&dev, false, "mix", 0.0, so, None).map(|(c, n)| (Capture::Stream(c), n))?,
-                    _ => audio::start_input(&dev, true, "mix", 0.0, so, None).map(|(c, n)| (Capture::Stream(c), n))?,
+                    "system" => crate::winmix::start("mix", gain_db, so, None).map(|(c, n)| (Capture::System(c), n))?,
+                    "device" => audio::start_input(&dev, false, "mix", gain_db, so, None).map(|(c, n)| (Capture::Stream(c), n))?,
+                    _ => audio::start_input(&dev, true, "mix", gain_db, so, None).map(|(c, n)| (Capture::Stream(c), n))?,
                 };
                 let (st, mn) = audio::start_input(&mic, false, "mix", 0.0, sm, None)?;
                 Ok::<_, String>((vec![cap, Capture::Stream(st)], on, mn))

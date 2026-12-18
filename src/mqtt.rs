@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 pub const PASSWORD_SECRET: &str = "mqtt_password";
+pub const PASSWORD_SECRET2: &str = "mqtt2_password";
 
 #[derive(Clone, Debug)]
 pub struct MqttCfg {
@@ -26,6 +27,57 @@ impl MqttCfg {
     pub fn from_settings(s: &crate::config::Settings, password: String) -> Self {
         Self { host: s.mqtt_host.trim().to_string(), port: s.mqtt_port, tls: s.mqtt_tls, user: s.mqtt_user.trim().to_string(), password,
                topic: s.mqtt_topic.trim().trim_end_matches('/').to_string(), client_id: s.mqtt_client_id.trim().to_string(), qos: s.mqtt_qos }
+    }
+
+    /// Другий брокер.
+    pub fn second(s: &crate::config::Settings, password: String) -> Self {
+        Self { host: s.mqtt2_host.trim().to_string(), port: s.mqtt2_port, tls: s.mqtt2_tls, user: s.mqtt2_user.trim().to_string(), password,
+               topic: s.mqtt2_topic.trim().trim_end_matches('/').to_string(), client_id: s.mqtt2_client_id.trim().to_string(), qos: s.mqtt_qos }
+    }
+}
+
+/// Чи проходить фраза фільтр брокера: «all», «orig», «tr» або код мови.
+pub fn passes(filter: &str, original: bool, lang: &str) -> bool {
+    match filter {
+        "" | "all" => true,
+        "orig" => original,
+        "tr" => !original,
+        code => crate::gemini::base_lang(code) == crate::gemini::base_lang(lang),
+    }
+}
+
+/// Усі ввімкнені брокери (до двох), кожен зі своїм фільтром.
+#[derive(Default)]
+pub struct Hub {
+    pubs: Vec<(Publisher, String)>,
+}
+
+impl Hub {
+    /// Підключення до ввімкнених брокерів; помилки повертаються окремо, решта працює.
+    pub fn start(s: &crate::config::Settings, secrets: &crate::secrets::Secrets) -> (Self, Vec<String>) {
+        let mut hub = Hub::default();
+        let mut errs = vec![];
+        let mut add = |cfg: MqttCfg, filter: &str| match Publisher::start(cfg) {
+            Ok(p) => hub.pubs.push((p, filter.to_string())),
+            Err(e) => errs.push(e),
+        };
+        if s.mqtt_enabled { add(MqttCfg::from_settings(s, secrets.get(PASSWORD_SECRET)), &s.mqtt_filter); }
+        if s.mqtt2_enabled { add(MqttCfg::second(s, secrets.get(PASSWORD_SECRET2)), &s.mqtt2_filter); }
+        (hub, errs)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.pubs.is_empty()
+    }
+
+    pub fn line(&self, original: bool, partial: bool, lang: &str, dir: &str, text: &str, wall: f64) {
+        for (p, f) in &self.pubs {
+            if passes(f, original, lang) { p.line(original, partial, lang, dir, text, wall); }
+        }
+    }
+
+    pub fn state(&self, running: bool, dir: &str) {
+        for (p, _) in &self.pubs { p.state(running, dir); }
     }
 }
 
@@ -171,6 +223,15 @@ pub fn test(cfg: MqttCfg) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn filters_route_by_channel_and_language() {
+        use super::passes;
+        assert!(passes("all", true, "uk"));
+        assert!(passes("orig", true, "en") && !passes("orig", false, "en"));
+        assert!(passes("tr", false, "en") && !passes("tr", true, "en"));
+        assert!(passes("uk", true, "uk-UA") && !passes("uk", false, "en"));
+    }
+
     use super::*;
 
     #[test]

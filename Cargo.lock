@@ -4559,7 +4559,7 @@ checksum = "fe895eb47f22e2ddd4dabc02bce419d2e643c8e3b585c78158b349195bc24d82"
 
 [[package]]
 name = "strila"
-version = "0.8.2-beta"
+version = "0.8.3-beta"
 dependencies = [
  "base64 0.22.1",
  "chrono",

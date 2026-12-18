@@ -78,6 +78,8 @@ together with keys stored in Windows Credential Manager.
 
 Differences from Windows: a Mac cannot capture "PC sound" without extra software. To translate Zoom or browser audio, install the free virtual device [BlackHole](https://github.com/ExistentialAudio/BlackHole) and choose it as the source; it also works as the virtual microphone for reverse translation. Background separation (HT-Demucs) is not in the Mac build yet.
 
+**Languages.** On the Connection page set the input language (spoken) and the output language (translation); all 79 Gemini Live Translate languages are available. "Recognise the original separately" runs a recogniser told the input language; without it the translation model may write Ukrainian speech as Russian or Serbian.
+
 ## 3. The main window
 
 ![Main window (Ukrainian interface)](../images/main-dark-uk.png)

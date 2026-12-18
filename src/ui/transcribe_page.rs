@@ -151,11 +151,7 @@ impl App {
         }
         if s.trn_translate {
             row(ui, p, t("trn.target"), |ui| {
-                egui::ComboBox::from_id_salt("trn-tgt").width(110.0).selected_text(s.trn_target_lang.to_uppercase()).show_ui(ui, |ui| {
-                    for l in super::LANGS {
-                        ui.selectable_value(&mut s.trn_target_lang, l.to_string(), l.to_uppercase());
-                    }
-                });
+                super::lang_combo(ui, "trn-tgt", &mut s.trn_target_lang);
             });
             let eng = [("gemini", "Gemini".to_string()), ("local", t("vt.local_server").to_string())];
             row(ui, p, t("vt.translate_engine"), |ui| segmented(ui, p, &mut s.trn_translate_engine, &eng, None));
@@ -1213,8 +1209,12 @@ impl App {
         ui.add_space(6.0);
         let on = self.sh.captions_on();
         ui.add_enabled_ui(!on, |ui| {
-            let who = [("others", t("meet.others").to_string()), ("me", t("meet.me").to_string()), ("both", t("cap.both").to_string())];
+            let who = [("others", t("cap.main").to_string()), ("me", t("cap.mic2").to_string()), ("both", t("cap.both").to_string())];
             row(ui, p, t("cap.who"), |ui| segmented(ui, p, &mut s.cap_source, &who, None));
+            hint(ui, p, t("cap.main_hint"));
+            row(ui, p, t("cap.lang"), |ui| super::lang_combo_opt(ui, "cap-lang", &mut s.cap_lang, Some(("auto", t("cap.auto")))));
+            row(ui, p, t("cap.lang2"), |ui| super::lang_combo_opt(ui, "cap-lang2", &mut s.cap_lang2, Some(("", t("cap.none")))));
+            hint(ui, p, t("cap.lang_hint"));
             let eng = [("gemini", t("meet.live_gemini").to_string()), ("whisper", t("whisper.engine").to_string())];
             row(ui, p, t("meet.live"), |ui| segmented(ui, p, &mut s.cap_engine, &eng, None));
             if s.cap_engine == "whisper" && crate::whisper::installed().is_empty() {

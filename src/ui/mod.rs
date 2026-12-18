@@ -19,25 +19,45 @@ use std::sync::Arc;
 use std::time::Duration;
 use widgets::*;
 
-pub(crate) const LANGS: &[&str] = &["uk", "en", "pl", "de", "fr", "es", "it", "pt", "cs", "sk", "ro", "lt", "lv", "et", "hu", "bg",
-                         "nl", "sv", "fi", "da", "no", "tr", "ja", "zh", "ko", "ar", "hi", "ka"];
-/// Самоназви мов для списків.
-pub(crate) fn lang_name(code: &str) -> &'static str {
-    match code {
-        "uk" => "Українська", "en" => "English", "pl" => "Polski", "de" => "Deutsch", "fr" => "Français", "es" => "Español",
-        "it" => "Italiano", "pt" => "Português", "cs" => "Čeština", "sk" => "Slovenčina", "ro" => "Română", "lt" => "Lietuvių",
-        "lv" => "Latviešu", "et" => "Eesti", "hu" => "Magyar", "bg" => "Български", "nl" => "Nederlands", "sv" => "Svenska",
-        "fi" => "Suomi", "da" => "Dansk", "no" => "Norsk", "tr" => "Türkçe", "ja" => "日本語", "zh" => "中文", "ko" => "한국어",
-        "ar" => "العربية", "hi" => "हिन्दी", "ka" => "ქართული", _ => "",
-    }
+/// Вибір мови: увесь перелік видно (висока прокрутка), підпис «UK · Українська».
+pub(crate) fn lang_combo(ui: &mut egui::Ui, id: &str, value: &mut String) {
+    lang_combo_opt(ui, id, value, None);
 }
 
-/// Вибір мови: увесь перелік видно (висока прокрутка), підпис «UK · Українська».
-fn lang_combo(ui: &mut egui::Ui, id: &str, value: &mut String) {
-    let shown = format!("{} · {}", value.to_uppercase(), lang_name(value));
-    egui::ComboBox::from_id_salt(id).width(150.0).height(520.0).selected_text(shown).show_ui(ui, |ui| {
-        for l in LANGS {
-            ui.selectable_value(value, l.to_string(), format!("{} · {}", l.to_uppercase(), lang_name(l)));
+/// Що відправляти на брокер: усе, оригінал, переклад або лише одну мову.
+fn mqtt_filter_combo(ui: &mut egui::Ui, id: &str, value: &mut String) {
+    let fixed = [("all", t("mq.f_all")), ("orig", t("mq.f_orig")), ("tr", t("mq.f_tr"))];
+    let shown = fixed.iter().find(|(k, _)| *k == value.as_str()).map(|(_, l)| l.to_string())
+        .unwrap_or_else(|| tf("mq.f_lang", &[&crate::langs::label(value)]));
+    egui::ComboBox::from_id_salt(id).width(220.0).height(420.0).selected_text(shown).show_ui(ui, |ui| {
+        for (k, l) in fixed { ui.selectable_value(value, k.to_string(), l); }
+        ui.separator();
+        for l in crate::langs::ALL {
+            ui.selectable_value(value, l.0.to_string(), tf("mq.f_lang", &[&crate::langs::label(l.0)]));
+        }
+    });
+}
+
+/// Вибір мови з пошуком; `extra` додає перший пункт (наприклад «Авто»).
+pub(crate) fn lang_combo_opt(ui: &mut egui::Ui, id: &str, value: &mut String, extra: Option<(&str, &str)>) {
+    let shown = match extra {
+        Some((v, l)) if value == v => l.to_string(),
+        _ => crate::langs::label(value),
+    };
+    let fid = egui::Id::new((id, "filter"));
+    egui::ComboBox::from_id_salt(id).width(190.0).height(460.0).selected_text(shown).show_ui(ui, |ui| {
+        let mut f: String = ui.data_mut(|d| d.get_temp(fid).unwrap_or_default());
+        ui.add(egui::TextEdit::singleline(&mut f).hint_text("…").desired_width(170.0));
+        ui.data_mut(|d| d.insert_temp(fid, f.clone()));
+        let f = f.to_lowercase();
+        if let Some((v, l)) = extra {
+            if f.is_empty() { ui.selectable_value(value, v.to_string(), l); }
+        }
+        for l in crate::langs::ALL {
+            if !f.is_empty() && !l.0.to_lowercase().contains(&f) && !l.1.to_lowercase().contains(&f) && !l.2.to_lowercase().contains(&f) {
+                continue;
+            }
+            ui.selectable_value(value, l.0.to_string(), crate::langs::label(l.0));
         }
     });
 }
@@ -84,6 +104,7 @@ pub struct App {
     upd: Arc<std::sync::Mutex<Option<Result<Option<crate::update::Release>, String>>>>,
     gloss_from_text: bool,
     mqtt_password: String,
+    mqtt2_password: String,
     gloss_result: Arc<std::sync::Mutex<Option<String>>>,
     /// результат кнопки «Перевірити приглушення»
     duck_test: Arc<std::sync::Mutex<Option<String>>>,
@@ -142,6 +163,7 @@ impl App {
         *sh.ctrl.repaint.lock().unwrap() = Some(cc.egui_ctx.clone());
         let gemini_key = sh.secrets.get(GEMINI_KEY);
         let mqtt_password = sh.secrets.get(crate::mqtt::PASSWORD_SECRET);
+        let mqtt2_password = sh.secrets.get(crate::mqtt::PASSWORD_SECRET2);
         let vertex_key = sh.secrets.get(VERTEX_KEY);
         let need_setup = gemini_key.is_empty() && vertex_key.is_empty() && sh.settings.lock().unwrap().backend == BACKEND_GEMINI_KEY;
         let mut app = Self {
@@ -150,7 +172,7 @@ impl App {
             trn_job: Default::default(), tool_msg: Default::default(), tool_busy: Default::default(), tool_versions: None,
             wh_catalog: Default::default(), dl_cancel: Default::default(), purge_confirm: false, upd: Default::default(),
             gloss_from_text: false, gloss_result: Default::default(), duck_test: Default::default(),
-            mqtt_password, key_check: Default::default(), local_probe: Default::default(), key_session_prev: false, trn_pending_restart: None, trn_log_step: None,
+            mqtt_password, mqtt2_password, key_check: Default::default(), local_probe: Default::default(), key_session_prev: false, trn_pending_restart: None, trn_log_step: None,
             dx: Default::default(), dx_session: None,
         };
         app.key_session_prev = app.sh.settings.lock().unwrap().key_session_only;
@@ -847,7 +869,7 @@ impl App {
         }
         if section_header(ui, p, "conn-model", t("conn.model"), true) {
             ui.add_space(6.0);
-            let before = (s.model.clone(), s.source_lang.clone(), s.target_lang.clone(), s.echo_target);
+            let before = (s.model.clone(), s.source_lang.clone(), s.target_lang.clone(), s.echo_target, s.src_asr);
             // модель: картки з каталогу (найновіша перша), власна назва в «Додатково»
             let list = crate::catalog::list("live_translate");
             let known = list.iter().any(|c| c.id == s.model);
@@ -871,15 +893,20 @@ impl App {
                 ui.label(RichText::new(tf("conn.m_custom_now", &[&s.model])).font(ui_font(12.0)).color(p.warn));
             }
             ui.add_space(8.0);
-            // мови: співрозмовник ⇄ я; мову мовлення модель розпізнає сама
-            row(ui, p, t("conn.langs"), |ui| {
+            // мови входу й виходу задаються явно: вхід потрібен для точного розпізнавання оригіналу
+            row(ui, p, t("conn.lang_in"), |ui| {
                 lang_combo(ui, "lang-src", &mut s.source_lang);
                 if button(ui, p, Some(Icon::Swap), "", 0, 34.0, 28.0).on_hover_text(t("conn.swap")).clicked() {
                     std::mem::swap(&mut s.source_lang, &mut s.target_lang);
                 }
-                lang_combo(ui, "lang-tgt", &mut s.target_lang);
             });
-            hint(ui, p, &tf("conn.langs_hint", &[&s.source_lang.to_uppercase(), &s.target_lang.to_uppercase()]));
+            row(ui, p, t("conn.lang_out"), |ui| lang_combo(ui, "lang-tgt", &mut s.target_lang));
+            if s.source_lang == s.target_lang {
+                ui.label(RichText::new(t("conn.lang_same")).font(ui_font(12.0)).color(p.warn));
+            }
+            hint(ui, p, &tf("conn.langs_hint", &[&crate::langs::label(&s.source_lang), &crate::langs::label(&s.target_lang)]));
+            row(ui, p, "", |ui| ui.checkbox(&mut s.src_asr, tf("conn.src_asr", &[&crate::langs::native(&s.source_lang)])));
+            hint(ui, p, t("conn.src_asr_hint"));
             row(ui, p, "", |ui| ui.checkbox(&mut s.echo_target, t("conn.echo")));
             row(ui, p, t("instr.voice"), |ui| ui.add(egui::TextEdit::singleline(&mut s.voice_name).hint_text(t("instr.voice_hint")).desired_width(180.0)));
             hint(ui, p, t("instr.voice_note"));
@@ -908,7 +935,7 @@ impl App {
                 }
             });
             // зміна моделі чи мов посеред розмови: сесія перезапускається з новими налаштуваннями
-            if before != (s.model.clone(), s.source_lang.clone(), s.target_lang.clone(), s.echo_target) && self.sh.is_running() {
+            if before != (s.model.clone(), s.source_lang.clone(), s.target_lang.clone(), s.echo_target, s.src_asr) && self.sh.is_running() {
                 *self.sh.settings.lock().unwrap() = s.clone();
                 self.sh.restart_running();
             }
@@ -1347,6 +1374,7 @@ impl App {
             let mut qs = s.mqtt_qos.to_string();
             row(ui, p, t("mq.qos"), |ui| segmented(ui, p, &mut qs, &q, None));
             s.mqtt_qos = qs.parse().unwrap_or(0);
+            row(ui, p, t("mq.filter"), |ui| mqtt_filter_combo(ui, "mq1-filter", &mut s.mqtt_filter));
             row(ui, p, "", |ui| ui.checkbox(&mut s.mqtt_partials, t("mq.partials")));
             let busy = self.tool_busy.load(std::sync::atomic::Ordering::Relaxed);
             if ui.add_enabled(!busy && !s.mqtt_host.trim().is_empty(), egui::Button::new(t("mq.test"))).clicked() {
@@ -1356,6 +1384,34 @@ impl App {
             let msg = self.tool_msg.lock().unwrap().clone();
             if !msg.is_empty() { hint(ui, p, &msg); }
             hint(ui, p, t("mq.hint"));
+            ui.add_space(8.0);
+        }
+        if section_header(ui, p, "sub-mqtt2", t("mq.title2"), false) {
+            ui.add_space(6.0);
+            row(ui, p, "", |ui| ui.checkbox(&mut s.mqtt2_enabled, t("mq.enabled2")));
+            row(ui, p, t("mq.host"), |ui| ui.add(egui::TextEdit::singleline(&mut s.mqtt2_host).hint_text("broker2.example.org").desired_width(ui.available_width())));
+            row(ui, p, t("mq.port"), |ui| ui.add(egui::DragValue::new(&mut s.mqtt2_port).range(1..=65535)));
+            row(ui, p, "", |ui| {
+                let was = s.mqtt2_tls;
+                ui.checkbox(&mut s.mqtt2_tls, t("mq.tls"));
+                if s.mqtt2_tls != was { s.mqtt2_port = if s.mqtt2_tls { 8883 } else { 1883 }; }
+            });
+            row(ui, p, t("mq.user"), |ui| ui.add(egui::TextEdit::singleline(&mut s.mqtt2_user).desired_width(ui.available_width())));
+            row(ui, p, t("mq.password"), |ui| {
+                let r = ui.add(egui::TextEdit::singleline(&mut self.mqtt2_password).password(true).hint_text(t("mq.password_hint")).desired_width(ui.available_width()));
+                if r.lost_focus() || r.changed() {
+                    self.sh.secrets.set(crate::mqtt::PASSWORD_SECRET2, &self.mqtt2_password);
+                }
+            });
+            row(ui, p, t("mq.topic"), |ui| ui.add(egui::TextEdit::singleline(&mut s.mqtt2_topic).font(mono(12.0)).desired_width(ui.available_width())));
+            row(ui, p, t("mq.client"), |ui| ui.add(egui::TextEdit::singleline(&mut s.mqtt2_client_id).hint_text("strila-…").desired_width(ui.available_width())));
+            row(ui, p, t("mq.filter"), |ui| mqtt_filter_combo(ui, "mq2-filter", &mut s.mqtt2_filter));
+            let busy = self.tool_busy.load(std::sync::atomic::Ordering::Relaxed);
+            if ui.add_enabled(!busy && !s.mqtt2_host.trim().is_empty(), egui::Button::new(t("mq.test"))).clicked() {
+                let cfg = crate::mqtt::MqttCfg::second(&s, self.mqtt2_password.clone());
+                self.tool_task(move |_| crate::mqtt::test(cfg).map(|_| t("mq.ok").to_string()));
+            }
+            hint(ui, p, t("mq.hint2"));
             ui.add_space(8.0);
         }
         *self.sh.settings.lock().unwrap() = s;

@@ -126,18 +126,11 @@ impl Controller {
 
     fn launch(&self, s: Settings, dialogue: Arc<Mutex<DialogueStore>>, secrets: Arc<Secrets>,
               endpoint: Option<gemini::EndpointFn>) {
-        let mqtt = if s.mqtt_enabled {
-            match crate::mqtt::Publisher::start(crate::mqtt::MqttCfg::from_settings(&s, secrets.get(crate::mqtt::PASSWORD_SECRET))) {
-                Ok(p) => {
-                    p.state(true, &format!("{}>{}", s.source_lang, s.target_lang));
-                    Some(p)
-                }
-                Err(e) => {
-                    let _ = self.tx.send(UiEvent::Status(tf("st.mqtt_err", &[&e]), Level::Warn));
-                    None
-                }
-            }
-        } else { None };
+        let (mqtt, errs) = crate::mqtt::Hub::start(&s, &secrets);
+        for e in errs {
+            let _ = self.tx.send(UiEvent::Status(tf("st.mqtt_err", &[&e]), Level::Warn));
+        }
+        mqtt.state(true, &format!("{}>{}", s.source_lang, s.target_lang));
         let sess = Session {
             s, dialogue, secrets, endpoint, mqtt,
             tx: self.tx.clone(),
@@ -215,15 +208,13 @@ struct Session {
     voice: Arc<AtomicBool>,
     volumes: Arc<Mutex<Volumes>>,
     repaint: Arc<Mutex<Option<egui::Context>>>,
-    mqtt: Option<crate::mqtt::Publisher>,
+    mqtt: crate::mqtt::Hub,
     rev_mic: Arc<AtomicBool>,
 }
 
 impl Drop for Session {
     fn drop(&mut self) {
-        if let Some(m) = &self.mqtt {
-            m.state(false, &format!("{}>{}", self.s.source_lang, self.s.target_lang));
-        }
+        self.mqtt.state(false, &format!("{}>{}", self.s.source_lang, self.s.target_lang));
     }
 }
 
@@ -235,7 +226,8 @@ enum InputHandle {
 
 impl Session {
     fn ui(&self, e: UiEvent) {
-        if let Some(m) = &self.mqtt {
+        if !self.mqtt.is_empty() {
+            let m = &self.mqtt;
             let dir = format!("{}>{}", self.s.source_lang, self.s.target_lang);
             match &e {
                 UiEvent::Line { ch, text, wall, lang } => m.line(*ch == Ch::Src, false, lang, &dir, text, *wall),
@@ -344,6 +336,32 @@ impl Session {
         let rec_out = if s.record_output_wav {
             folder.as_ref().and_then(|f| WavRecorder::create(&f.join(format!("session{session_no:02}_translation_24k.wav")), 24000).ok())
         } else { None };
+
+        // ---------- окреме розпізнавання оригіналу із заданою мовою входу
+        // (модель перекладу сама вгадує мову й плутає схожі: українську записує російською чи сербською)
+        let (src_ev_tx, mut src_ev_rx) = tokio::sync::mpsc::unbounded_channel::<crate::livetx::Event>();
+        let mut src_asr: Option<Arc<dyn crate::livetx::Feeder>> = if s.src_asr && self.endpoint.is_none() {
+            let (s2, sec) = (s.clone(), self.secrets.clone());
+            let ep: Arc<dyn Fn(&str) -> Result<gemini::Endpoint, String> + Send + Sync> = Arc::new(move |model: &str| {
+                let mut x = s2.clone();
+                x.model = model.to_string();
+                gemini::build_endpoint(&x, &sec).map_err(|e| e.to_string())
+            });
+            let on: crate::livetx::OnEvent = Arc::new(move |ev| { let _ = src_ev_tx.send(ev); });
+            let tx = self.tx.clone();
+            let status: crate::livetx::OnStatus = Arc::new(move |m, l| { let _ = tx.send(UiEvent::Status(m, l)); });
+            match crate::livetx::GeminiLive::start(ep, vec![crate::langs::locale(&s.source_lang)], t0, on, status) {
+                Ok(g) => {
+                    self.ui(UiEvent::Log(tf("st.src_asr", &[&crate::langs::label(&s.source_lang)])));
+                    Some(Arc::new(g))
+                }
+                Err(e) => {
+                    self.ui(UiEvent::Status(tf("live.failed", &[&e]), Level::Warn));
+                    None
+                }
+            }
+        } else { None };
+        let src_external = src_asr.is_some();
 
         // ---------- вхід
         let (raw_tx, mut raw_rx) = tokio::sync::mpsc::unbounded_channel::<AudioChunk>();
@@ -469,11 +487,16 @@ impl Session {
                         in_level = c.level_db;
                         if c.level_db > -75.0 { last_signal = Instant::now(); }
                         if let Some(r) = &rec_in { r.write(&c.pcm); }
-                        if !self.paused.load(Ordering::Relaxed) { let _ = eng_tx.send(c); }
+                        if !self.paused.load(Ordering::Relaxed) {
+                            if let Some(f) = &src_asr { f.feed(0, &c); }
+                            let _ = eng_tx.send(c);
+                        }
                     }
                 }
                 ev = ev_rx.recv() => {
                     match ev {
+                        // оригінал іде від окремого розпізнавача: текст входу від моделі перекладу не показуємо
+                        Some(EngineEvent::Text(Ch::Src, _)) if src_external => {}
                         Some(EngineEvent::Text(ch, text)) => {
                             let i = if ch == Ch::Src { 0 } else { 1 };
                             let lines = asm[i].add(&text);
@@ -496,6 +519,25 @@ impl Session {
                         Some(EngineEvent::Status(m, l)) => { self.ui(UiEvent::Status(m, l)); self.repaint(); }
                         Some(EngineEvent::Log(m)) => self.ui(UiEvent::Log(m)),
                         None => {}
+                    }
+                }
+                ev = src_ev_rx.recv(), if src_external => {
+                    if let Some(ev) = ev {
+                        match ev.kind {
+                            crate::livetx::Kind::Partial => {
+                                if ev.text != last_preview[0] { last_preview[0] = ev.text.clone(); self.ui(UiEvent::Partial { ch: Ch::Src, text: ev.text }); }
+                            }
+                            crate::livetx::Kind::Final if !ev.text.trim().is_empty() => {
+                                let wall = instant_to_unix(t0) + ev.start;
+                                let lang = s.source_lang.clone();
+                                self.dialogue.lock().unwrap().add(true, &lang, &ev.text, wall, instant_to_unix(t0) + ev.end, &direction);
+                                last_preview[0].clear();
+                                self.ui(UiEvent::Partial { ch: Ch::Src, text: String::new() });
+                                self.ui(UiEvent::Line { ch: Ch::Src, text: ev.text, wall, lang });
+                            }
+                            _ => {}
+                        }
+                        self.repaint();
                     }
                 }
                 r = &mut eng_task, if !eng_done => {
@@ -581,6 +623,17 @@ impl Session {
             let _ = tokio::time::timeout(Duration::from_secs(8), &mut eng_task).await;
         }
         drop(input);
+        // останні фрази окремого розпізнавача оригіналу
+        if let Some(f) = src_asr.take() {
+            let _ = tokio::task::spawn_blocking(move || f.finish()).await;
+            while let Ok(ev) = src_ev_rx.try_recv() {
+                if ev.kind == crate::livetx::Kind::Final && !ev.text.trim().is_empty() {
+                    let wall = instant_to_unix(t0) + ev.start;
+                    self.dialogue.lock().unwrap().add(true, &s.source_lang, &ev.text, wall, instant_to_unix(t0) + ev.end, &direction);
+                    self.ui(UiEvent::Line { ch: Ch::Src, text: ev.text, wall, lang: s.source_lang.clone() });
+                }
+            }
+        }
         for (i, ch) in [(0usize, Ch::Src), (1, Ch::Tgt)] {
             asm[i].set_volatile("");
             let lines = asm[i].flush();

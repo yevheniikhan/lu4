@@ -288,15 +288,32 @@ fn cyrillic_lang(l: &str) -> bool {
 }
 
 /// Мова фрагмента тексту з пари (a, b) за письмом; None, якщо обидві мови одного письма або тексту замало.
+/// Кириличний текст із суто російськими чи сербськими літерами підписується «ru» чи «sr»: так видно,
+/// що модель розпізнала мовлення не тією мовою.
 pub fn guess_lang(text: &str, a: &str, b: &str) -> Option<String> {
     let (ca, cb) = (cyrillic_lang(a), cyrillic_lang(b));
     if ca == cb { return None; }
     let (mut cyr, mut lat) = (0usize, 0usize);
+    let (mut ru, mut uk, mut sr) = (0usize, 0usize, 0usize);
     for ch in text.chars() {
-        if ('\u{0400}'..='\u{04FF}').contains(&ch) { cyr += 1 } else if ch.is_ascii_alphabetic() { lat += 1 }
+        if ('\u{0400}'..='\u{04FF}').contains(&ch) {
+            cyr += 1;
+            match ch.to_lowercase().next().unwrap_or(ch) {
+                'ы' | 'э' | 'ъ' | 'ё' => ru += 1,
+                'і' | 'ї' | 'є' | 'ґ' => uk += 1,
+                'ђ' | 'ћ' | 'џ' | 'љ' | 'њ' | 'ј' => sr += 1,
+                _ => {}
+            }
+        } else if ch.is_ascii_alphabetic() { lat += 1 }
     }
     if cyr + lat < 3 { return None; }
     let is_cyr = cyr * 2 > cyr + lat;
+    let cyr_lang = if ca { a } else { b };
+    if is_cyr && cyr_lang == "uk" && uk == 0 {
+        if sr > 0 { return Some("sr".into()); }
+        // в українському тексті з 15+ літер майже завжди є і, ї або є
+        if ru > 0 || cyr >= 15 { return Some("ru".into()); }
+    }
     Some(if is_cyr == ca { a } else { b }.to_string())
 }
 
@@ -998,6 +1015,9 @@ mod tests {
         assert_eq!(guess_lang("середній бал 91", "en", "uk").as_deref(), Some("uk"));
         assert_eq!(guess_lang("average score", "en", "uk").as_deref(), Some("en"));
         assert_eq!(guess_lang("score", "en", "pl"), None);
+        assert_eq!(guess_lang("раз новой украинской власти", "uk", "en").as_deref(), Some("ru"));
+        assert_eq!(guess_lang("залутали грађани", "uk", "en").as_deref(), Some("sr"));
+        assert_eq!(guess_lang("Він розлігся і науки", "uk", "en").as_deref(), Some("uk"));
         let g = parse_server(br#"{"goAway":{"timeLeft":"5s"}}"#).unwrap();
         assert!(g.go_away.is_some());
         let h = parse_server(br#"{"sessionResumptionUpdate":{"newHandle":"abc","resumable":true}}"#).unwrap();

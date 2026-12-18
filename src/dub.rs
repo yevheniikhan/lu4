@@ -17,16 +17,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub fn lang_name(code: &str) -> &'static str {
-    match code.get(..2).unwrap_or("") {
-        "uk" => "Ukrainian",
-        "en" => "English (British spelling)",
-        "pl" => "Polish",
-        "de" => "German",
-        "fr" => "French",
-        "es" => "Spanish",
-        "it" => "Italian",
-        _ => "the target language",
-    }
+    if code.get(..2) == Some("en") { "English (British spelling)" } else { crate::langs::english(code) }
 }
 
 /// ISO 639-2 для метаданих доріжок.
