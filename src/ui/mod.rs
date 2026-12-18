@@ -1267,11 +1267,12 @@ impl App {
                 row(ui, p, t("sm.cps"), |ui| ui.add(egui::Slider::new(&mut s.cue_cps, 8.0..=30.0).step_by(0.5)));
                 hint(ui, p, t("sm.timing_hint"));
             }
+            row(ui, p, t("sm.hints"), |ui| ui.add(egui::TextEdit::multiline(&mut s.rev_hints).hint_text(t("sm.hints_ph")).desired_rows(3).desired_width(ui.available_width())));
+            hint(ui, p, t("sm.hints_hint"));
             if s.overlay_mode == "reviewed" {
                 row(ui, p, t("sm.model"), |ui| transcribe_page::model_combo(ui, p, "rev-model", &mut s.rev_model, "text"));
                 row(ui, p, "", |ui| ui.checkbox(&mut s.rev_search, t("sm.search")));
                 row(ui, p, t("sm.delay"), |ui| ui.add(egui::Slider::new(&mut s.rev_delay_s, 2.0..=20.0).step_by(0.5).suffix(" s")));
-                row(ui, p, t("sm.hints"), |ui| ui.add(egui::TextEdit::multiline(&mut s.rev_hints).hint_text(t("sm.hints_ph")).desired_rows(3).desired_width(ui.available_width())));
                 let auto = self.sh.live.lock().unwrap().auto_glossary.clone();
                 if !auto.is_empty() {
                     row(ui, p, t("sm.auto"), |ui| {

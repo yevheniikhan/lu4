@@ -18,7 +18,12 @@ All notable changes to STRILA are documented here. The format follows
   Fixes are listed in the log; reviewed lines are also published to MQTT under `{topic}/reviewed`.
 - **Auto glossary**: while reviewing, the model works out the topic and key terms about every 1200 characters of
   text and uses them for later batches. The list is shown on the Subtitles page and can be added to your terms in
-  one click. For the local Whisper engine the terms also go straight into the recognition prompt.
+  one click.
+- **Recognition vocabulary**: your terms (Subtitles → Topic and terms, now available in every display mode) and the
+  auto glossary bias recognition itself. Gemini Transcribe Live gets them as its custom vocabulary (up to 100
+  terms); when the list changes, the session reconnects in a pause between phrases and the audio waits in the queue,
+  so nothing is lost. If a model does not accept the vocabulary, recognition carries on without it. For the local
+  Whisper engine the terms go into the recognition prompt.
 - **Cost of captions and extras**: during captions the toolbar shows their running time and estimated cost
   (live recognition per minute of audio, reviewer by tokens); the cost is also given when captions stop. Outside
   captions the toolbar shows extra costs since the app started: separate recognition of the original, reviewer,

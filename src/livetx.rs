@@ -53,11 +53,45 @@ pub trait Feeder: Send + Sync {
 
 // ================================================================== Gemini Transcribe Live
 
-pub fn setup_message(model_path: &str, langs: &[String], handle: Option<&str>) -> String {
+/// Словник для зміщення розпізнавання (customVocabulary): свої терміни й автоглосарій. Версія росте при зміні,
+/// і живі сесії Gemini перепідключаються з новим словником у паузі між фразами.
+static VOCAB: std::sync::Mutex<(u64, Vec<String>)> = std::sync::Mutex::new((0, Vec::new()));
+
+/// Найкраще працює до 100 термінів (документація Gemini Live Transcription), більше не передаємо.
+pub const VOCAB_MAX: usize = 100;
+
+/// Розбити текст термінів (коми, крапки з комою, рядки) на перелік без повторів.
+pub fn split_terms(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for t in text.split([',', ';', '\n']) {
+        let t = t.trim().trim_matches(|c: char| c == '.' || c == '"' || c == '«' || c == '»').trim();
+        if t.is_empty() || t.chars().count() > 60 || t.contains(':') { continue; }
+        if !out.iter().any(|x| x.eq_ignore_ascii_case(t)) { out.push(t.to_string()); }
+    }
+    out
+}
+
+/// Оновити словник; повертає true, якщо він змінився.
+pub fn set_vocabulary(mut terms: Vec<String>) -> bool {
+    terms.truncate(VOCAB_MAX);
+    let mut v = VOCAB.lock().unwrap();
+    if v.1 == terms { return false; }
+    v.0 += 1;
+    v.1 = terms;
+    true
+}
+
+pub fn vocabulary() -> (u64, Vec<String>) {
+    VOCAB.lock().unwrap().clone()
+}
+
+pub fn setup_message(model_path: &str, langs: &[String], vocab: &[String], handle: Option<&str>) -> String {
+    let mut tr = json!({"languageCodes": langs});
+    if !vocab.is_empty() { tr["customVocabulary"] = json!(vocab); }
     json!({"setup": {
         "model": model_path,
         "generationConfig": {"responseModalities": ["TEXT"]},
-        "inputAudioTranscription": {"languageCodes": langs},
+        "inputAudioTranscription": tr,
         "sessionResumption": match handle { Some(h) => json!({"handle": h}), None => json!({}) },
     }}).to_string()
 }
@@ -169,6 +203,8 @@ async fn channel_loop(ch: usize, endpoint: Arc<dyn Fn(&str) -> Result<Endpoint, 
     let mut pending: Vec<Vec<u8>> = Vec::new(); // звук, що прийшов, поки з'єднання не готове
     let mut utt_start: Option<f64> = None;
     let mut failures = 0u32;
+    // словник: якщо модель його не прийняла, далі працюємо без нього
+    let mut vocab_ok = true;
     let now = |t0: Instant| t0.elapsed().as_secs_f64();
     'outer: loop {
         if stop.load(Ordering::Relaxed) && pending.is_empty() {
@@ -215,7 +251,10 @@ async fn channel_loop(ch: usize, endpoint: Arc<dyn Fn(&str) -> Result<Endpoint, 
             }
         };
         let (mut sink, mut stream) = ws.split();
-        let setup = setup_message(&ep.model_path, &langs, handle.as_deref());
+        let (vocab_ver, words) = vocabulary();
+        let words = if vocab_ok { words } else { Vec::new() };
+        let sent_vocab = !words.is_empty();
+        let setup = setup_message(&ep.model_path, &langs, &words, handle.as_deref());
         if sink.send(Message::Text(setup)).await.is_err() {
             failures += 1;
             continue;
@@ -250,6 +289,13 @@ async fn channel_loop(ch: usize, endpoint: Arc<dyn Fn(&str) -> Result<Endpoint, 
             }
             Ok(Err(e)) => {
                 log::warn!("live[{ch}] {model}: {e}");
+                if sent_vocab && gemini::classify(&e) == gemini::ErrKind::Fatal {
+                    // модель не приймає словник: далі без нього
+                    vocab_ok = false;
+                    handle = None;
+                    if ch == 0 { status(crate::i18n::t("live.vocab_off").to_string(), gemini::Level::Warn); }
+                    continue;
+                }
                 if gemini::classify(&e) == gemini::ErrKind::Fatal && (e.to_lowercase().contains("not found") || e.contains("1008"))
                     && model_idx + 1 < models.len() {
                     model_idx += 1;
@@ -342,6 +388,16 @@ async fn channel_loop(ch: usize, endpoint: Arc<dyn Fn(&str) -> Result<Endpoint, 
                     if end_deadline.is_some_and(|d| Instant::now() > d) {
                         let _ = sink.send(Message::Close(None)).await;
                         break 'outer;
+                    }
+                    // новий словник: перепідключитися в паузі між фразами (звук тим часом чекає в черзі)
+                    if vocab_ok && !ending && utt_start.is_none() && opened_at.elapsed() > Duration::from_secs(5)
+                        && vocabulary().0 != vocab_ver {
+                        if ch == 0 {
+                            status(crate::i18n::tf("live.vocab_new", &[&vocabulary().1.len().to_string()]), gemini::Level::Ok);
+                        }
+                        handle = None;
+                        let _ = sink.send(Message::Close(None)).await;
+                        continue 'outer;
                     }
                     if !ending && opened_at.elapsed() > CONN_MAX && handle.is_some() {
                         let _ = sink.send(Message::Close(None)).await;
@@ -695,7 +751,11 @@ mod tests {
 
     #[test]
     fn setup_is_text_only_with_transcription() {
-        let v: Value = serde_json::from_str(&setup_message("models/gemini-transcribe-live-1", &["uk-UA".into()], Some("h"))).unwrap();
+        let v: Value = serde_json::from_str(&setup_message("models/gemini-transcribe-live-1", &["uk-UA".into()], &[], Some("h"))).unwrap();
+        assert!(v["setup"]["inputAudioTranscription"].get("customVocabulary").is_none());
+        let w: Value = serde_json::from_str(&setup_message("m", &[], &["Sentinel-2".into()], None)).unwrap();
+        assert_eq!(w["setup"]["inputAudioTranscription"]["customVocabulary"][0], "Sentinel-2");
+        assert_eq!(split_terms("Тема / topic: астрономія\nХаббл, червоне зміщення; Хаббл\n"), vec!["Хаббл", "червоне зміщення"]);
         assert_eq!(v["setup"]["generationConfig"]["responseModalities"][0], "TEXT");
         assert_eq!(v["setup"]["inputAudioTranscription"]["languageCodes"][0], "uk-UA");
         assert_eq!(v["setup"]["sessionResumption"]["handle"], "h");

@@ -155,8 +155,6 @@ impl Reviewer {
                             crate::costs::add(crate::costs::tokens(&o.model, g.tokens_in, g.tokens_out));
                             if let Some(gl) = parse_glossary(&g.text) {
                                 auto = gl.clone();
-                                // живий Whisper отримує терміни як підказку розпізнавання
-                                crate::livetx::set_live_prompt(&auto.replace('\n', ". "));
                                 if let Some(f) = &on_glossary { f(gl); }
                             }
                         }

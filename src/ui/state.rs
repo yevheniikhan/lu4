@@ -573,6 +573,14 @@ impl Shared {
             Some(Arc::new(crate::review::Reviewer::start(o, out, Some(on_gl))))
         } else { None };
         let mut live = self.live.lock().unwrap();
+        // свої терміни й автоглосарій зміщують розпізнавання: словник Gemini Live і підказка Whisper
+        let mut terms = crate::livetx::split_terms(&s.rev_hints);
+        for t in crate::livetx::split_terms(&live.auto_glossary) {
+            if !terms.iter().any(|x| x.eq_ignore_ascii_case(&t)) { terms.push(t); }
+        }
+        if crate::livetx::set_vocabulary(terms.clone()) {
+            crate::livetx::set_live_prompt(&terms.join(", "));
+        }
         if live.sub_mode != s.overlay_mode {
             for p in live.pacer.iter_mut() { p.clear(); }
             live.sub_mode = s.overlay_mode.clone();
