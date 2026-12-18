@@ -142,6 +142,15 @@ pub struct Settings {
     /// мова субтитрів («auto» або код), друга мова для двомовних заходів («» немає)
     pub cap_lang: String,
     pub cap_lang2: String,
+    /// «Написати й озвучити»: куди звучить, переклад, голос, швидкі фрази
+    pub spk_vmic: bool,
+    pub spk_headphones: bool,
+    pub spk_translate: bool,
+    pub spk_lang: String,
+    pub spk_voice: String,
+    pub spk_style: String,
+    pub spk_volume: f32,
+    pub spk_quick: Vec<String>,
     pub trn_keep_original: bool,
     // переклад відео: пресет і рушії
     /// «local», «economy», «standard», «premium» (останній застосований пресет)
@@ -403,6 +412,14 @@ impl Default for Settings {
             cap_source: "others".into(),
             cap_lang: "uk".into(),
             cap_lang2: String::new(),
+            spk_vmic: true,
+            spk_headphones: false,
+            spk_translate: false,
+            spk_lang: String::new(),
+            spk_voice: "Kore".into(),
+            spk_style: String::new(),
+            spk_volume: 1.0,
+            spk_quick: vec!["Дякую, я вас чую.".into(), "Хвилинку, будь ласка.".into(), "Чи можете повторити?".into()],
             trn_keep_original: true,
             trn_preset: "standard".into(),
             trn_auto_glossary: true,

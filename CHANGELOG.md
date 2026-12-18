@@ -5,6 +5,15 @@ All notable changes to STRILA are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.8.4-beta] - 2026-12-18
+
+### Added
+- **Type to speak** (new page with the keyboard icon, Ctrl+Shift+T): for a speaker who cannot talk, typed text is read
+  aloud by Gemini TTS into the virtual microphone (Zoom, Meet and Teams hear it as your voice) and, if chosen, into
+  your headphones. Long text plays in blocks by sentence, the next block is voiced while the current one plays.
+  Optional translation before speaking into any supported language; voice, style and volume; quick phrases (click to
+  speak, right-click to remove); a list of what was spoken with its state; Stop cancels the queue.
+
 ## [0.8.3-beta] - 2026-12-18
 
 ### Fixed

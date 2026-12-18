@@ -3,6 +3,7 @@ pub mod fonts;
 pub mod overlay;
 pub mod state;
 mod duplex_page;
+mod speak_page;
 mod transcribe_page;
 pub mod widgets;
 
@@ -66,14 +67,14 @@ pub(crate) fn lang_combo_opt(ui: &mut egui::Ui, id: &str, value: &mut String, ex
 const TRANSCRIPT_TAIL: usize = 300;
 
 #[derive(Clone, Copy, PartialEq)]
-enum Page { Connection, Audio, Subtitles, Session, Dialogue, Transcribe, Duplex, Log }
+enum Page { Connection, Audio, Subtitles, Session, Dialogue, Transcribe, Duplex, Speak, Log }
 
 impl Page {
-    fn all() -> [(Page, Icon, &'static str); 8] {
+    fn all() -> [(Page, Icon, &'static str); 9] {
         [(Page::Connection, Icon::Key, "nav.connection"), (Page::Audio, Icon::Mic, "nav.audio"),
          (Page::Subtitles, Icon::Subtitles, "nav.subtitles"), (Page::Session, Icon::Clock, "nav.sessions"),
          (Page::Dialogue, Icon::Document, "nav.dialogue"), (Page::Transcribe, Icon::Tone, "nav.transcribe"),
-         (Page::Duplex, Icon::Duplex, "nav.duplex"), (Page::Log, Icon::List, "nav.log")]
+         (Page::Duplex, Icon::Duplex, "nav.duplex"), (Page::Speak, Icon::Keyboard, "nav.speak"), (Page::Log, Icon::List, "nav.log")]
     }
 }
 
@@ -195,7 +196,7 @@ impl App {
         if let Ok(p) = std::env::var("STRILA_PAGE") {
             self.insp = match p.as_str() {
                 "connection" => Some(Page::Connection), "audio" => Some(Page::Audio), "subtitles" => Some(Page::Subtitles),
-                "session" => Some(Page::Session), "dialogue" => Some(Page::Dialogue), "transcribe" => Some(Page::Transcribe), "duplex" => Some(Page::Duplex),
+                "session" => Some(Page::Session), "dialogue" => Some(Page::Dialogue), "transcribe" => Some(Page::Transcribe), "duplex" => Some(Page::Duplex), "speak" => Some(Page::Speak),
                 "log" => Some(Page::Log), _ => None,
             };
         }
@@ -366,6 +367,10 @@ impl App {
         if ctx.input(|i| i.modifiers.command && i.modifiers.shift && i.key_pressed(egui::Key::R)) {
             self.save();
             self.sh.toggle_meeting();
+        }
+        // Ctrl+Shift+T: «Написати й озвучити»
+        if ctx.input(|i| i.modifiers.command && i.modifiers.shift && i.key_pressed(egui::Key::T)) {
+            self.insp = Some(Page::Speak);
         }
         if ctx.input(|i| i.modifiers.command && i.modifiers.shift && i.key_pressed(egui::Key::C)) {
             self.save();
@@ -758,6 +763,7 @@ impl App {
                         Page::Dialogue => self.page_dialogue(ui, p),
                         Page::Transcribe => self.page_transcribe(ui, p),
                         Page::Duplex => self.page_duplex(ui, p),
+                        Page::Speak => self.page_speak(ui, p),
                         Page::Log => self.page_log(ui, p),
                     }
                 });

@@ -107,6 +107,7 @@ pub fn caps(text: &str, p: &Pal) -> RichText {
 pub enum Icon {
     Play, Stop, Pause, Swap, Speaker, Mute, Subtitles, Panel, Key, Mic, Clock, Document, List, Folder,
     Export, Plus, Close, External, Contrast, Grip, Rotate, Refresh, Plug, Tone, ChevronDown, ChevronRight, MicOff, Duplex,
+    Keyboard,
 }
 
 fn arc(c: Pos2, r: f32, a0: f32, a1: f32, n: usize) -> Vec<Pos2> {
@@ -235,6 +236,14 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, col: Color32)
             // дві репліки назустріч одна одній
             poly(vec![p(1.5, 3.0), p(9.5, 3.0), p(9.5, 8.0), p(5.0, 8.0), p(2.5, 10.5), p(2.5, 8.0), p(1.5, 8.0), p(1.5, 3.0)]);
             poly(vec![p(11.5, 6.0), p(14.5, 6.0), p(14.5, 11.0), p(13.5, 11.0), p(13.5, 13.5), p(11.0, 11.0), p(6.5, 11.0), p(6.5, 10.0)]);
+        }
+        Icon::Keyboard => {
+            // клавіатура: рамка, два ряди клавіш і пробіл
+            painter.rect_stroke(Rect::from_min_max(p(1.0, 4.0), p(15.0, 12.5)), 1.5 * s, st, egui::StrokeKind::Inside);
+            for (y, xs) in [(6.6, [3.5, 6.0, 8.5, 11.0, 13.0]), (8.6, [4.5, 7.0, 9.5, 12.0, 12.0])] {
+                for x in xs { painter.rect_filled(Rect::from_center_size(p(x, y), Vec2::splat(1.3 * s)), 0.0, col); }
+            }
+            line(p(5.0, 10.6), p(11.0, 10.6));
         }
         Icon::ChevronDown => { poly(vec![p(4.0, 6.0), p(8.0, 10.0), p(12.0, 6.0)]); }
         Icon::ChevronRight => { poly(vec![p(6.0, 4.0), p(10.0, 8.0), p(6.0, 12.0)]); }

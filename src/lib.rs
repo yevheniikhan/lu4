@@ -5,6 +5,7 @@ pub mod config;
 pub mod controller;
 pub mod dub;
 pub mod langs;
+pub mod speak;
 pub mod duplex;
 pub mod gemini;
 pub mod genai;

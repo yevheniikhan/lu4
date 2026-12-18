@@ -118,6 +118,8 @@ pub struct Shared {
     pub meeting_busy: std::sync::atomic::AtomicBool,
     /// режим «лише субтитри»: живе розпізнавання без перекладу й без запису звуку
     pub captions: Mutex<Option<crate::meeting::Recorder>>,
+    /// «Написати й озвучити»
+    pub speaker: crate::speak::Speaker,
     pub dialogue: Arc<Mutex<DialogueStore>>,
     pub secrets: Arc<Secrets>,
     pub restart_pending: AtomicBool,
@@ -148,6 +150,7 @@ impl Shared {
             meeting_segs: Mutex::new(None),
             meeting_busy: Default::default(),
             captions: Mutex::new(None),
+            speaker: Default::default(),
             dialogue: Arc::new(Mutex::new(DialogueStore::new(root))),
             secrets: Arc::new(Secrets::new()),
             restart_pending: AtomicBool::new(false),
